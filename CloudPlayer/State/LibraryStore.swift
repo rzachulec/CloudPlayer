@@ -10,6 +10,8 @@ final class LibraryStore {
     private(set) var likedTrackIDs: Set<Int> = []
     private(set) var followedUserIDs: Set<Int> = []
     private let api: SoundCloudAPI
+    /// Called with a user-facing message when an optimistic toggle had to be rolled back.
+    var onMutationFailed: ((String) -> Void)?
     private let logger = Logger(subsystem: "local.cloudplayer", category: "LibraryStore")
 
     init(api: SoundCloudAPI) {
@@ -36,6 +38,10 @@ final class LibraryStore {
         }
     }
 
+    func registerFollowedUserIDs(_ ids: [Int]) {
+        followedUserIDs.formUnion(ids)
+    }
+
     func toggleLike(trackID: Int, userID: Int?) {
         guard let userID else { return }
         let wasLiked = likedTrackIDs.contains(trackID)
@@ -60,6 +66,7 @@ final class LibraryStore {
                 } else {
                     self.likedTrackIDs.remove(trackID)
                 }
+                self.onMutationFailed?(wasLiked ? "Couldn't remove the like. Try again." : "Couldn't save the like. Try again.")
             }
         }
     }
@@ -87,6 +94,7 @@ final class LibraryStore {
                 } else {
                     self.followedUserIDs.remove(userID)
                 }
+                self.onMutationFailed?(wasFollowing ? "Couldn't unfollow. Try again." : "Couldn't follow. Try again.")
             }
         }
     }

@@ -493,8 +493,27 @@ actor SoundCloudAPI {
         )
     }
 
+    /// api-v2 (what soundcloud.com uses) follows with POST; PUT is the old v1 API's verb and is
+    /// rejected here. Fall back to PUT only if POST itself isn't accepted for this route.
     func followUser(userID: Int) async throws {
-        _ = try await sendData(path: "/me/followings/\(userID)", method: "PUT")
+        do {
+            _ = try await sendData(path: "/me/followings/\(userID)", method: "POST")
+        } catch SoundCloudAPIError.httpStatus(let code, _) where code == 404 || code == 405 {
+            _ = try await sendData(path: "/me/followings/\(userID)", method: "PUT")
+        }
+    }
+
+    /// IDs of everyone `userID` follows, paging through `/followings` (bounded by `maxPages`).
+    func fetchAllFollowingIDs(userID: Int, pageSize: Int = 200, maxPages: Int = 50) async throws -> [Int] {
+        var ids: [Int] = []
+        var next: String?
+        for page in 0..<maxPages {
+            let result = try await fetchUserFollowings(userID: userID, limit: pageSize, nextHref: page == 0 ? nil : next)
+            ids.append(contentsOf: result.collection.map(\.id))
+            guard let n = result.nextHref, !n.isEmpty else { break }
+            next = n
+        }
+        return ids
     }
 
     func unfollowUser(userID: Int) async throws {

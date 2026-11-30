@@ -244,6 +244,39 @@ final class SessionAndAPITests: XCTestCase {
         XCTAssertEqual(user.id, 2)
     }
 
+    func testFollowUsesPOSTAndUnfollowUsesDELETE() async throws {
+        let token = Self.makeJWT(exp: Date().addingTimeInterval(3_600))
+        let methods = TokenBox()
+        var seen: [String] = []
+        MockURLProtocol.handler = { req in
+            XCTAssertTrue(req.url!.path.hasSuffix("/me/followings/42"))
+            seen.append(req.httpMethod ?? "?")
+            methods.set(seen.joined(separator: ","), nil)
+            // Only api-v2's verbs succeed.
+            return Self.status(req, req.httpMethod == "POST" || req.httpMethod == "DELETE" ? 200 : 405)
+        }
+        let api = SoundCloudAPI(session: Self.mockSession())
+        await api.configure(session: SoundCloudSession(oauthToken: token, refreshToken: "rt", clientID: "cid"))
+        try await api.followUser(userID: 42)
+        try await api.unfollowUser(userID: 42)
+        XCTAssertEqual(methods.access, "POST,DELETE")
+    }
+
+    func testFollowFallsBackToPUTWhenPOSTNotAllowed() async throws {
+        let token = Self.makeJWT(exp: Date().addingTimeInterval(3_600))
+        let methods = TokenBox()
+        var seen: [String] = []
+        MockURLProtocol.handler = { req in
+            seen.append(req.httpMethod ?? "?")
+            methods.set(seen.joined(separator: ","), nil)
+            return Self.status(req, req.httpMethod == "PUT" ? 200 : 405)
+        }
+        let api = SoundCloudAPI(session: Self.mockSession())
+        await api.configure(session: SoundCloudSession(oauthToken: token, refreshToken: "rt", clientID: "cid"))
+        try await api.followUser(userID: 42)
+        XCTAssertEqual(methods.access, "POST,PUT")
+    }
+
     func testRejectedRefreshTokenReportsSessionRejected() async {
         let expired = Self.makeJWT(exp: Date().addingTimeInterval(-60))
         MockURLProtocol.handler = { req in

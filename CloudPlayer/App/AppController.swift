@@ -84,6 +84,9 @@ final class AppController {
         self.audio.onTrackStarted = { [weak self] track in
             self?.recordTrackPlayed(track)
         }
+        self.library.onMutationFailed = { [weak self] message in
+            self?.showToast(message)
+        }
     }
 
     func recordTrackPlayed(_ track: SCTrack) {
@@ -204,6 +207,7 @@ final class AppController {
             currentUser = user
             sessionStore.updateUser(user)
             scheduleTokenRefresh()
+            loadFollowedUsers(userID: user.id)
             logger.info("Authenticated as \(user.username, privacy: .public) (id: \(user.id))")
         } catch let err as SoundCloudAPIError where err == .unauthenticated {
             logger.warning("Stored SoundCloud session rejected (401); signing out")
@@ -213,6 +217,20 @@ final class AppController {
             lastError = error.localizedDescription
             // Offline at launch etc.: keep the session and keep renewing it in the background.
             scheduleTokenRefresh()
+        }
+    }
+
+    /// Seeds follow state so profile Follow buttons are right without first opening the Following screen.
+    private func loadFollowedUsers(userID: Int) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let ids = try await self.api.fetchAllFollowingIDs(userID: userID)
+                guard self.sessionStore.state == .signedIn else { return }
+                self.library.registerFollowedUserIDs(ids)
+            } catch {
+                self.logger.notice("Couldn't load followed users: \(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 
