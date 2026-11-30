@@ -8,6 +8,16 @@ on:
         required: false
         type: string
         default: ""
+      channel:
+        description: Update channel baked into the app (stable or nightly); the app checks that release stream for updates.
+        required: false
+        type: string
+        default: nightly
+      tag:
+        description: Release tag (e.g. v0.2.0) for stable builds.
+        required: false
+        type: string
+        default: ""
 
 jobs:
   test:
@@ -108,6 +118,18 @@ jobs:
           lipo -archs "$APP/Contents/MacOS/$APP_NAME"
           test -f "$APP/Contents/Resources/AppIcon.icns"
           echo "APP=$APP" >> "$GITHUB_ENV"
+
+      - name: Embed update metadata
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          case "$CHANNEL" in stable|nightly) ;; *) echo "Invalid channel '$CHANNEL'" >&2; exit 1 ;; esac
+          PLIST="$APP/Contents/Info.plist"
+          plutil -replace CPUpdateChannel -string "$CHANNEL" "$PLIST"
+          plutil -replace CPGitCommit -string "$GITHUB_SHA" "$PLIST"
+          if [ -n "$TAG" ]; then plutil -replace CPReleaseTag -string "$TAG" "$PLIST"; fi
+          plutil -p "$PLIST" | grep -E 'CP|CFBundle(Short)?Version'
 
       - name: Create self-signed certificate
         run: |
