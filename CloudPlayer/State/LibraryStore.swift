@@ -9,6 +9,10 @@ import OSLog
 final class LibraryStore {
     private(set) var likedTrackIDs: Set<Int> = []
     private(set) var followedUserIDs: Set<Int> = []
+    /// Tracks unliked / users unfollowed during this session. Library lists hide these right away
+    /// instead of waiting for SoundCloud (and the cached copy) to catch up.
+    private(set) var unlikedTrackIDs: Set<Int> = []
+    private(set) var unfollowedUserIDs: Set<Int> = []
     private let api: SoundCloudAPI
     /// Called with a user-facing message when an optimistic toggle had to be rolled back.
     var onMutationFailed: ((String) -> Void)?
@@ -45,11 +49,7 @@ final class LibraryStore {
     func toggleLike(trackID: Int, userID: Int?) {
         guard let userID else { return }
         let wasLiked = likedTrackIDs.contains(trackID)
-        if wasLiked {
-            likedTrackIDs.remove(trackID)
-        } else {
-            likedTrackIDs.insert(trackID)
-        }
+        setLiked(trackID, !wasLiked)
 
         Task { [weak self] in
             guard let self else { return }
@@ -61,11 +61,7 @@ final class LibraryStore {
                 }
             } catch {
                 self.logger.error("Like toggle failed for track \(trackID): \(error.localizedDescription, privacy: .public)")
-                if wasLiked {
-                    self.likedTrackIDs.insert(trackID)
-                } else {
-                    self.likedTrackIDs.remove(trackID)
-                }
+                self.setLiked(trackID, wasLiked)
                 self.onMutationFailed?(wasLiked ? "Couldn't remove the like. Try again." : "Couldn't save the like. Try again.")
             }
         }
@@ -73,11 +69,7 @@ final class LibraryStore {
 
     func toggleFollow(userID: Int) {
         let wasFollowing = followedUserIDs.contains(userID)
-        if wasFollowing {
-            followedUserIDs.remove(userID)
-        } else {
-            followedUserIDs.insert(userID)
-        }
+        setFollowing(userID, !wasFollowing)
 
         Task { [weak self] in
             guard let self else { return }
@@ -89,18 +81,53 @@ final class LibraryStore {
                 }
             } catch {
                 self.logger.error("Follow toggle failed for user \(userID): \(error.localizedDescription, privacy: .public)")
-                if wasFollowing {
-                    self.followedUserIDs.insert(userID)
-                } else {
-                    self.followedUserIDs.remove(userID)
-                }
+                self.setFollowing(userID, wasFollowing)
                 self.onMutationFailed?(wasFollowing ? "Couldn't unfollow. Try again." : "Couldn't follow. Try again.")
             }
+        }
+    }
+
+    private func setLiked(_ trackID: Int, _ liked: Bool) {
+        if liked {
+            likedTrackIDs.insert(trackID)
+            unlikedTrackIDs.remove(trackID)
+        } else {
+            likedTrackIDs.remove(trackID)
+            unlikedTrackIDs.insert(trackID)
+        }
+    }
+
+    private func setFollowing(_ userID: Int, _ following: Bool) {
+        if following {
+            followedUserIDs.insert(userID)
+            unfollowedUserIDs.remove(userID)
+        } else {
+            followedUserIDs.remove(userID)
+            unfollowedUserIDs.insert(userID)
         }
     }
 
     func reset() {
         likedTrackIDs.removeAll()
         followedUserIDs.removeAll()
+        unlikedTrackIDs.removeAll()
+        unfollowedUserIDs.removeAll()
+    }
+}
+
+enum LibraryListMerge {
+    /// Merges a freshly fetched first page into a longer cached list without resurrecting removed items.
+    ///
+    /// `fresh` is authoritative for everything up to the last cached item it still contains: cached
+    /// items before that point that aren't in `fresh` were removed (unliked) and are dropped. Items past
+    /// it are kept until the remaining pages load. With no further pages, `fresh` is the whole list.
+    static func refreshTop<T: Identifiable>(cached: [T], fresh: [T], hasMorePages: Bool) -> [T] where T.ID: Hashable {
+        guard hasMorePages else { return fresh }
+        let freshIDs = Set(fresh.map(\.id))
+        guard let cutoff = cached.lastIndex(where: { freshIDs.contains($0.id) }) else {
+            // No overlap: the whole cached list is older than the fresh page; keep it as the tail.
+            return fresh + cached.filter { !freshIDs.contains($0.id) }
+        }
+        return fresh + cached[(cutoff + 1)...].filter { !freshIDs.contains($0.id) }
     }
 }

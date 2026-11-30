@@ -54,7 +54,10 @@ struct LikesView: View {
 
     private var filteredTracks: [SCTrack] {
         let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let base: [SCTrack] = q.isEmpty ? tracks : tracks.filter {
+        // Unliked this session: hide right away, even if the cached/fetched list still has it.
+        let removed = app.library.unlikedTrackIDs
+        let live = removed.isEmpty ? tracks : tracks.filter { !removed.contains($0.id) }
+        let base: [SCTrack] = q.isEmpty ? live : live.filter {
             $0.title.lowercased().contains(q)
                 || $0.artistName.lowercased().contains(q)
                 || ($0.genre?.lowercased().contains(q) ?? false)
@@ -274,14 +277,9 @@ struct LikesView: View {
         do {
             let page = try await app.api.fetchTrackLikes(userID: uid, limit: 200)
             let fetched = page.collection.compactMap(\.track)
-            if tracks.count <= fetched.count {
-                tracks = fetched
-            } else {
-                // Keep any deeper already-cached likes while updating the top slice in place
-                let topIDs = Set(fetched.map(\.id))
-                let remainder = tracks.filter { !topIDs.contains($0.id) }
-                tracks = fetched + remainder
-            }
+            // Keep deeper cached likes on screen until the remaining pages load, but drop anything in
+            // the refreshed range that SoundCloud no longer returns (i.e. was unliked).
+            tracks = LibraryListMerge.refreshTop(cached: tracks, fresh: fetched, hasMorePages: page.nextHref != nil)
             nextHref = page.nextHref
             app.library.registerLikedTracks(fetched)
             if let key = cacheKey {
@@ -289,7 +287,7 @@ struct LikesView: View {
             }
             // Background-index all remaining pages so local filtering searches 100% of Likes
             if let next = page.nextHref {
-                await fetchAllRemainingPages(userID: uid, startingAt: next)
+                await fetchAllRemainingPages(userID: uid, startingAt: next, firstPage: fetched)
             }
         } catch {
             if tracks.isEmpty {
@@ -298,9 +296,10 @@ struct LikesView: View {
         }
     }
 
-    private func fetchAllRemainingPages(userID: Int, startingAt firstNext: String) async {
+    /// Rebuilds the full list from the network only (never from the cache), so removed likes don't survive.
+    private func fetchAllRemainingPages(userID: Int, startingAt firstNext: String, firstPage: [SCTrack]) async {
         var cursor: String? = firstNext
-        var all = tracks
+        var all = firstPage
         var seen = Set(all.map(\.id))
         var pagesFetched = 0
 
@@ -310,14 +309,18 @@ struct LikesView: View {
             let batch = page.collection.compactMap(\.track).filter { seen.insert($0.id).inserted }
             if !batch.isEmpty {
                 all.append(contentsOf: batch)
-                tracks = all
+                // Show progress without shrinking the list: keep cached items not reached yet.
+                tracks = LibraryListMerge.refreshTop(cached: tracks, fresh: all, hasMorePages: page.nextHref != nil)
                 app.library.registerLikedTracks(batch)
             }
             cursor = page.nextHref
         }
+        if !Task.isCancelled {
+            tracks = LibraryListMerge.refreshTop(cached: tracks, fresh: all, hasMorePages: cursor != nil)
+        }
         nextHref = cursor
         if let key = cacheKey {
-            await app.cache.save(all, key: key)
+            await app.cache.save(tracks, key: key)
         }
     }
 

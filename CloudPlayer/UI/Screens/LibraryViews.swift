@@ -512,19 +512,19 @@ struct FollowingView: View {
                         Button("Retry") { Task { await refresh() } }.liquidGlassButton(prominent: true)
                     }
                     .frame(maxWidth: .infinity, minHeight: 260)
-                } else if users.isEmpty {
+                } else if visibleUsers.isEmpty {
                     Text("You aren't following anyone yet.")
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: 240)
                 } else {
                     LazyVGrid(columns: gridColumns, spacing: 18) {
-                        ForEach(users) { user in
+                        ForEach(visibleUsers) { user in
                             UserCard(user: user) {
                                 app.router.navigate(to: .user(user))
                             }
                             .onAppear {
-                                if user.id == users.last?.id { loadMore() }
+                                if user.id == visibleUsers.last?.id { loadMore() }
                             }
                         }
                     }
@@ -546,6 +546,12 @@ struct FollowingView: View {
         .task(id: app.currentUser?.id) {
             await loadStaleWhileRevalidate()
         }
+    }
+
+    /// Unfollowed this session: hidden right away instead of waiting for a refresh.
+    private var visibleUsers: [SCUser] {
+        let removed = app.library.unfollowedUserIDs
+        return removed.isEmpty ? users : users.filter { !removed.contains($0.id) }
     }
 
     private var cacheKey: String { "following:\(app.currentUser?.id ?? 0):v1" }
@@ -582,6 +588,7 @@ struct FollowingView: View {
                 let seen = Set(users.map(\.id))
                 users.append(contentsOf: page.collection.filter { !seen.contains($0.id) })
                 nextHref = page.nextHref
+                app.library.registerFollowedUsers(page.collection)
             }
         }
     }
