@@ -516,6 +516,11 @@ actor SoundCloudAPI {
         return ids
     }
 
+    /// Current access token (refreshed if it's about to expire), for seeding `FollowWebBridge`'s webview.
+    func accessTokenForWebSession() async throws -> String {
+        try await tokenForRequest()
+    }
+
     func unfollowUser(userID: Int) async throws {
         _ = try await sendData(path: "/me/followings/\(userID)", method: "DELETE")
     }

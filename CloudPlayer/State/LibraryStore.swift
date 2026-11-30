@@ -67,21 +67,35 @@ final class LibraryStore {
         }
     }
 
-    func toggleFollow(userID: Int) {
+    /// Toggles follow state optimistically. `completion` reports the true outcome once the mutation
+    /// settles (true = confirmed, false = rolled back) so the UI can toast the result, not the intent.
+    func toggleFollow(userID: Int, profileURL: URL? = nil, completion: ((Bool) -> Void)? = nil) {
         let wasFollowing = followedUserIDs.contains(userID)
         setFollowing(userID, !wasFollowing)
 
         Task { [weak self] in
             guard let self else { return }
             do {
-                if wasFollowing {
-                    try await self.api.unfollowUser(userID: userID)
-                } else {
-                    try await self.api.followUser(userID: userID)
+                do {
+                    if wasFollowing {
+                        try await self.api.unfollowUser(userID: userID)
+                    } else {
+                        try await self.api.followUser(userID: userID)
+                    }
+                } catch SoundCloudAPIError.httpStatus(let code, _) where profileURL != nil && code != 404 {
+                    // api-v2 rejects follows that lack soundcloud.com's request signature; let their own
+                    // web client make the request instead (see FollowWebBridge).
+                    self.logger.notice("API follow toggle got HTTP \(code); retrying through FollowWebBridge")
+                    let token = try await self.api.accessTokenForWebSession()
+                    try await FollowWebBridge.shared.setFollowing(
+                        !wasFollowing, userID: userID, profileURL: profileURL, oauthToken: token
+                    )
                 }
+                completion?(true)
             } catch {
                 self.logger.error("Follow toggle failed for user \(userID): \(error.localizedDescription, privacy: .public)")
                 self.setFollowing(userID, wasFollowing)
+                completion?(false)
                 self.onMutationFailed?(wasFollowing ? "Couldn't unfollow. Try again." : "Couldn't follow. Try again.")
             }
         }

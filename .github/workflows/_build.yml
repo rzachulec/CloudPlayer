@@ -43,9 +43,10 @@ jobs:
       - name: Verify WebKit isolation
         run: |
           MATCHES=$(grep -rlE '^\s*import\s+WebKit\b' CloudPlayer/ | sort || true)
-          EXPECTED="CloudPlayer/Auth/DisposableLoginSheet.swift"
+          EXPECTED=$(printf '%s\n' "CloudPlayer/Auth/DisposableLoginSheet.swift" "CloudPlayer/Auth/FollowWebBridge.swift" | sort)
           if [ "$MATCHES" != "$EXPECTED" ]; then
-            echo "ERROR: WebKit may only be imported in $EXPECTED"
+            echo "ERROR: WebKit may only be imported in:"
+            echo "$EXPECTED"
             echo "Found:"
             echo "$MATCHES"
             exit 1
