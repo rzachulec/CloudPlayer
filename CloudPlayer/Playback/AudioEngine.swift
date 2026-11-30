@@ -235,6 +235,25 @@ final class AudioEngine {
         queue.clearUpcoming()
     }
 
+    func moveQueued(in section: PlaybackQueue.Section, fromOffsets source: IndexSet, toOffset destination: Int) {
+        queue.move(in: section, fromOffsets: source, toOffset: destination)
+    }
+
+    func removeQueued(_ slots: Set<PlaybackQueue.Slot>) {
+        queue.remove(slots)
+    }
+
+    func moveQueuedToUpNext(_ slots: Set<PlaybackQueue.Slot>, atFront: Bool) {
+        queue.moveToUpNext(slots, atFront: atFront)
+    }
+
+    /// Plays a track from the Up Next drawer, skipping what was queued ahead of it in its section.
+    func playQueued(_ slot: PlaybackQueue.Slot) {
+        guard let track = queue.jump(to: slot) else { return }
+        lastTransitionDirection = .next
+        startTrack(track)
+    }
+
     func setAutoplayEnabled(_ enabled: Bool) {
         queue.autoplayEnabled = enabled
     }
