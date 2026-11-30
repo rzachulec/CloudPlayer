@@ -50,6 +50,13 @@ struct NativePlayerBar: View {
         .frame(height: Self.height)
         .frame(maxWidth: 760)
         .modifier(NativeCapsuleGlass())
+        // Glass/material backgrounds aren't hit-testable: without a shape and a handler, clicks between
+        // the buttons fell through to the list underneath, and right-clicks never reached the bar.
+        .contentShape(Capsule())
+        .onTapGesture {}
+        .contextMenu {
+            NowPlayingContextMenu(app: app, onMini: onMini)
+        }
     }
 
     private func transport(_ audio: AudioEngine) -> some View {
@@ -168,6 +175,55 @@ struct NativePlayerBar: View {
             NativeVolumeButton(audio: audio)
         }
         .fixedSize()
+    }
+}
+
+/// Right-click menu for the player pill: transport, the current track, and player views.
+private struct NowPlayingContextMenu: View {
+    @Bindable var app: AppController
+    var onMini: () -> Void
+
+    var body: some View {
+        let audio = app.audio
+        if let track = audio.currentTrack {
+            let liked = app.library.isLiked(track.id)
+            Button(audio.isPlaying ? "Pause" : "Play", systemImage: audio.isPlaying ? "pause.fill" : "play.fill") {
+                audio.togglePlayPause()
+            }
+            Button("Next", systemImage: "forward.fill") { audio.next() }
+            Button("Previous", systemImage: "backward.fill") { audio.previous() }
+            Divider()
+            Button("Go to Track", systemImage: "waveform") {
+                app.router.navigate(to: .track(track))
+            }
+            if let user = track.user {
+                Button("Go to Artist", systemImage: "person.crop.circle") {
+                    app.router.navigate(to: .user(user))
+                }
+            }
+            Button(liked ? "Unlike" : "Like", systemImage: liked ? "heart.slash" : "heart") {
+                app.toggleLike(track)
+            }
+            Divider()
+            Button(audio.queueVisible ? "Hide Up Next" : "Show Up Next", systemImage: "list.bullet") {
+                audio.queueVisible.toggle()
+            }
+            Button(app.isFocusMode ? "Exit Focus Mode" : "Focus Mode", systemImage: "arrow.up.left.and.arrow.down.right") {
+                app.isFocusMode ? app.exitFocusMode() : app.enterFocusMode()
+            }
+            Button("Mini Player", systemImage: "pip.enter", action: onMini)
+            if let url = track.permalinkURL {
+                Divider()
+                ContextShareSubmenu(url: url) {
+                    app.showToast("Copied link")
+                }
+                Button("Open on SoundCloud", systemImage: "safari") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+        } else {
+            Button("Mini Player", systemImage: "pip.enter", action: onMini)
+        }
     }
 }
 
