@@ -146,6 +146,12 @@ USAGE
   $sudo ditto "$tmp/unpacked/CloudPlayer.app" "$app"
   # Self-signed, not notarized: without this Gatekeeper refuses to open a downloaded copy.
   $sudo xattr -dr com.apple.quarantine "$app" 2>/dev/null || true
+  if [ -n "$sudo" ]; then
+    # sudo was only needed to write into $dir: hand the app back to you so nothing root-owned
+    # stays behind and the in-app updater can replace it later without a password.
+    sudo chown -R "$(id -u):$(id -g)" "$app" || fail "Couldn't hand $app back to your user account."
+    [ -z "$(find "$app" ! -user "$(id -u)" -print -quit)" ] || fail "Some files in $app are still owned by root."
+  fi
 
   codesign --verify --deep --strict "$app" 2>/dev/null || fail "The installed app's signature doesn't verify."
 

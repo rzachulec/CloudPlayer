@@ -77,6 +77,8 @@ jobs:
     uses: ./.github/workflows/_build.yml
     with:
       version: ${{ needs.prepare.outputs.version }}
+      channel: stable
+      tag: ${{ needs.prepare.outputs.tag }}
 
   publish:
     name: Publish ${{ needs.prepare.outputs.tag }}

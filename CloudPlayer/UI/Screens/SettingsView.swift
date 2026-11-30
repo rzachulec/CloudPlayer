@@ -51,6 +51,32 @@ struct SettingsView: View {
                         }
                     }
 
+                    Section("Updates") {
+                        let updater = app.updater
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("CloudPlayer \(updater.build.displayVersion)")
+                                Text(updateStatus(updater))
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if updater.available != nil {
+                                Button("Update & Relaunch", action: updater.install)
+                                    .disabled(updater.isBusy)
+                            }
+                            Button("Check Now") {
+                                Task { await updater.check(userInitiated: true) }
+                            }
+                            .disabled(!updater.isSupported || updater.isBusy)
+                        }
+                        Toggle("Automatically check for updates", isOn: Binding(
+                            get: { updater.autoCheckEnabled },
+                            set: { updater.autoCheckEnabled = $0 }
+                        ))
+                        .disabled(!updater.isSupported)
+                    }
+
                     Section("Storage & Cache") {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -132,6 +158,25 @@ struct SettingsView: View {
         .background(Color(nsColor: .textBackgroundColor))
         .onAppear {
             cacheSizeLabel = computeCacheSize()
+        }
+    }
+
+    private func updateStatus(_ updater: AppUpdater) -> String {
+        guard let channel = updater.build.channel else {
+            return "Development build: automatic updates are off. Install with install.sh to get them."
+        }
+        let stream = channel == .nightly ? "Nightly channel" : "Stable channel"
+        switch updater.phase {
+        case .checking: return "\(stream) · Checking…"
+        case .downloading: return "\(stream) · Downloading update…"
+        case .installing: return "\(stream) · Installing update…"
+        case .failed(let message): return "\(stream) · \(message)"
+        case .idle, .upToDate:
+            if let update = updater.available { return "\(stream) · \(update.displayVersion) is available" }
+            if let last = updater.lastChecked {
+                return "\(stream) · Up to date (checked \(last.formatted(.relative(presentation: .named))))"
+            }
+            return stream
         }
     }
 

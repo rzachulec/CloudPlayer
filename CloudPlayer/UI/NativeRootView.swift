@@ -60,14 +60,21 @@ private struct NativeMainShell: View {
                     }
                     .listStyle(.sidebar)
 
-                    if let toast = app.toast {
-                        NativeToastView(toast: toast) { app.toast = nil }
-                            .padding(10)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                            .zIndex(10)
+                    VStack(spacing: 8) {
+                        if let update = app.updater.toastUpdate {
+                            UpdateToastView(updater: app.updater, update: update)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+                        if let toast = app.toast {
+                            NativeToastView(toast: toast) { app.toast = nil }
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
                     }
+                    .padding(10)
+                    .zIndex(10)
                 }
                 .animation(.spring(duration: 0.32), value: app.toast)
+                .animation(.spring(duration: 0.32), value: app.updater.toastUpdate)
 
                 Divider()
                     .opacity(0.45)
@@ -339,6 +346,78 @@ private struct NativeToastView: View {
         .modifier(NativeToastGlass())
         .contentShape(Rectangle())
         .onTapGesture(perform: dismiss)
+    }
+}
+
+/// Persistent "update available" toast: stays until dismissed or installed.
+private struct UpdateToastView: View {
+    let updater: AppUpdater
+    let update: AvailableUpdate
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Update available")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(update.displayVersion)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if !updater.isBusy {
+                    Button(action: updater.dismissToast) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 16, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dismiss — you can update later from CloudPlayer › Check for Updates…")
+                }
+            }
+
+            switch updater.phase {
+            case .downloading, .installing:
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(updater.phase == .downloading ? "Downloading…" : "Installing…")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            case .failed(let message):
+                Text(message)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.red)
+                    .lineLimit(5)
+                    .fixedSize(horizontal: false, vertical: true)
+                actions(primary: "Try Again")
+            default:
+                actions(primary: "Update & Relaunch")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .modifier(NativeToastGlass())
+    }
+
+    @ViewBuilder
+    private func actions(primary: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button(action: updater.install) {
+                Text(primary).frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            Button("What's new", action: updater.openReleaseNotes)
+                .buttonStyle(.link)
+                .font(.system(size: 11))
+        }
     }
 }
 

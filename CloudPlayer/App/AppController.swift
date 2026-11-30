@@ -20,6 +20,7 @@ final class AppController {
     let audio: AudioEngine
     let library: LibraryStore
     let router: AppRouter
+    let updater: AppUpdater
 
     private(set) var currentUser: SCUser?
     private(set) var isValidatingSession = false
@@ -79,6 +80,7 @@ final class AppController {
         self.audio = AudioEngine(api: client)
         self.library = LibraryStore(api: client)
         self.router = AppRouter(initial: .likes)
+        self.updater = AppUpdater()
         self.audio.onTrackStarted = { [weak self] track in
             self?.recordTrackPlayed(track)
         }
@@ -120,6 +122,7 @@ final class AppController {
             }
         }
         installLifecycleObservers()
+        updater.start()
     }
 
     // MARK: - Background token renewal

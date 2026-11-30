@@ -18,6 +18,8 @@ jobs:
   build:
     name: Build & verify
     uses: ./.github/workflows/_build.yml
+    with:
+      channel: nightly
 
   nightly:
     name: Publish nightly stage release

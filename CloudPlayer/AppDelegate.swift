@@ -214,6 +214,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         app.router.navigate(to: .settings)
     }
 
+    @objc func checkForUpdates(_ sender: Any?) {
+        showMain()
+        let updater = app.updater
+        guard updater.isSupported else {
+            showUpdateAlert("Updates aren't available for this build",
+                            "This is a development build. Install CloudPlayer with install.sh to get automatic updates.")
+            return
+        }
+        Task {
+            await updater.check(userInitiated: true)
+            // An available update shows in the sidebar toast; otherwise say what happened.
+            switch updater.phase {
+            case .upToDate:
+                showUpdateAlert("CloudPlayer is up to date", "You're running \(updater.build.displayVersion).")
+            case .failed(let message):
+                showUpdateAlert("Couldn't check for updates", message)
+            default:
+                break
+            }
+        }
+    }
+
+    private func showUpdateAlert(_ title: String, _ message: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.runModal()
+    }
+
     @objc func toggleSidebarColumn(_ sender: Any?) {
         showMain()
         NotificationCenter.default.post(name: .cpToggleSidebar, object: nil)
@@ -271,6 +300,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let menu = NSMenu()
         menu.addItem(submenu("CloudPlayer", [
             item("About CloudPlayer", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+            .separator(),
+            item("Check for Updates…", #selector(checkForUpdates(_:)), target: self),
             .separator(),
             item("Settings…", #selector(openSettings(_:)), ",", target: self),
             item("Sign Out…", #selector(signOut(_:)), target: self),

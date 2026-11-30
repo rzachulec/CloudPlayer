@@ -34,6 +34,19 @@ first if you like: it's short. Options go before `bash` (e.g. `… | CLOUDPLAYER
 `CLOUDPLAYER_NO_LAUNCH=1`, `CLOUDPLAYER_CHANNEL=nightly`) or after `bash -s --` (`--nightly`,
 `--version v0.1.0`).
 
+### Automatic updates
+
+After the first install, CloudPlayer updates itself. It checks GitHub Releases at launch, every 6 hours
+and after the Mac wakes, following the channel it was installed from (stable builds follow the latest release,
+nightly builds follow the `nightly` pre-release). When a newer build is out, a toast stays at the bottom of
+the sidebar until you dismiss it. Click **Update & Relaunch** to download it, check its SHA-256 against the
+digest GitHub publishes, verify its signature, swap it into place and restart. You only see a password
+prompt if the app was installed somewhere you can't write to (for example with `sudo`); the update then
+hands the app over to you, so later updates don't ask again.
+
+Dismissing the toast hides that version. **CloudPlayer › Check for Updates…** or **Settings › Updates**
+shows it again, and the auto-check can be turned off there. Builds made locally in Xcode don't update themselves.
+
 ## Download & Releases
 
 - **Stable releases** (`v*`): published on [Releases](../../releases/latest) with auto-generated changelogs (see [`CHANGELOG.md`](CHANGELOG.md)).
