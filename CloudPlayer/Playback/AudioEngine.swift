@@ -12,10 +12,16 @@ enum TrackTransitionDirection: Equatable, Sendable {
 @MainActor
 @Observable
 final class AudioEngine {
-    private(set) var queue = PlaybackQueue()
+    private(set) var queue = PlaybackQueue() {
+        didSet { onStateChanged?() }
+    }
     private(set) var currentTrack: SCTrack?
     private(set) var lastTransitionDirection: TrackTransitionDirection = .next
-    private(set) var isPlaying = false
+    private(set) var isPlaying = false {
+        didSet { if oldValue != isPlaying { onStateChanged?() } }
+    }
+    /// Called when the queue or play/pause state changes (used to persist the session).
+    var onStateChanged: (() -> Void)?
     private(set) var isBuffering = false
     private(set) var position: Double = 0
     private(set) var duration: Double = 0
@@ -119,7 +125,8 @@ final class AudioEngine {
     // MARK: - Playback Commands
 
     func play(track: SCTrack, inContext context: [SCTrack] = [], contextTitle: String? = nil) {
-        if currentTrack?.id == track.id, player.currentItem != nil {
+        if currentTrack?.id == track.id {
+            // Includes a restored session whose stream hasn't been loaded yet: resume, don't restart.
             togglePlayPause()
             return
         }
@@ -145,7 +152,12 @@ final class AudioEngine {
     }
 
     func play() {
-        guard currentTrack != nil else { return }
+        guard let track = currentTrack else { return }
+        if player.currentItem == nil, !isBuffering {
+            // Restored session: the stream is resolved only now (stream URLs expire).
+            startTrack(track, at: position, recordHistory: false)
+            return
+        }
         isPlaying = true
         player.play()
         syncNowPlaying()
@@ -192,6 +204,13 @@ final class AudioEngine {
     func seek(seconds: Double) {
         guard duration > 0 else { return }
         let clamped = min(max(seconds, 0), duration)
+        if player.currentItem == nil, !isBuffering {
+            // Restored but not loaded yet: remember where to start.
+            position = clamped
+            syncNowPlaying()
+            onStateChanged?()
+            return
+        }
         isScrubbing = true
         position = clamped
         let target = CMTime(seconds: clamped, preferredTimescale: 600)
@@ -239,6 +258,23 @@ final class AudioEngine {
         queue.autoplayEnabled = enabled
     }
 
+    /// Restores a saved session paused at `position`, without loading the stream until Play.
+    func restore(_ snapshot: PlaybackQueue.Snapshot, position savedPosition: Double) {
+        loadTask?.cancel()
+        loadTask = nil
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        preloadedTrackID = nil
+        errorMessage = nil
+        isBuffering = false
+        isPlaying = false
+        queue = PlaybackQueue(snapshot: snapshot, autoplayEnabled: queue.autoplayEnabled)
+        currentTrack = queue.current
+        duration = currentTrack?.durationSeconds ?? 0
+        position = currentTrack == nil ? 0 : min(max(savedPosition, 0), max(duration - 1, 0))
+        syncNowPlaying()
+    }
+
     func shutdown() {
         loadTask?.cancel()
         relatedTask?.cancel()
@@ -252,16 +288,16 @@ final class AudioEngine {
     /// Invoked whenever a new track begins playback (used to record play history).
     var onTrackStarted: ((SCTrack) -> Void)?
 
-    private func startTrack(_ track: SCTrack) {
+    private func startTrack(_ track: SCTrack, at startPosition: Double = 0, recordHistory: Bool = true) {
         loadTask?.cancel()
         player.pause()
         errorMessage = nil
         preloadedTrackID = nil
-        onTrackStarted?(track)
+        if recordHistory { onTrackStarted?(track) }
 
         // Optimistic immediate UI update for instant perceived response
         currentTrack = track
-        position = 0
+        position = startPosition
         duration = track.durationSeconds
         isPlaying = true
         isBuffering = true
@@ -289,6 +325,10 @@ final class AudioEngine {
                 }
                 self.player.replaceCurrentItem(with: item)
                 self.player.volume = Float(self.volume)
+                if startPosition > 0 {
+                    self.player.seek(to: CMTime(seconds: startPosition, preferredTimescale: 600),
+                                     toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
+                }
                 self.player.play()
                 self.syncNowPlaying()
                 self.ensureAutoplayPopulatedIfNeeded(for: track)
