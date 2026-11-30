@@ -27,6 +27,67 @@ final class PlaybackTests: XCTestCase {
         XCTAssertNil(q.advance(manual: true))
     }
 
+    private func slot(_ section: PlaybackQueue.Section, _ index: Int) -> PlaybackQueue.Slot {
+        PlaybackQueue.Slot(section: section, index: index)
+    }
+
+    /// Queue: current 1; Queued [90, 91]; context [2, 3, 4, 5].
+    private func editableQueue() -> PlaybackQueue {
+        var q = PlaybackQueue()
+        let list = [track(1), track(2), track(3), track(4), track(5)]
+        q.play(track: list[0], inContext: list, contextTitle: "Likes")
+        q.enqueueLater(track(90))
+        q.enqueueLater(track(91))
+        return q
+    }
+
+    func testQueueReorderWithinSectionsAndShuffleKeepsContextOrder() {
+        var q = editableQueue()
+        q.move(in: .userUpNext, fromOffsets: [1], toOffset: 0)
+        XCTAssertEqual(q.userUpNext.map(\.id), [91, 90])
+
+        q.move(in: .context, fromOffsets: [3], toOffset: 0)
+        XCTAssertEqual(q.contextQueue.map(\.id), [5, 2, 3, 4])
+        // Shuffle on/off must restore the user's manual order, not the original one.
+        q.toggleShuffle()
+        q.toggleShuffle()
+        XCTAssertEqual(q.contextQueue.map(\.id), [5, 2, 3, 4])
+    }
+
+    func testQueueRemoveAcrossSections() {
+        var q = editableQueue()
+        q.remove([slot(.userUpNext, 0), slot(.context, 1), slot(.context, 3)])
+        XCTAssertEqual(q.userUpNext.map(\.id), [91])
+        XCTAssertEqual(q.contextQueue.map(\.id), [2, 4])
+        // Removed context tracks don't come back when shuffle is toggled.
+        q.toggleShuffle()
+        q.toggleShuffle()
+        XCTAssertEqual(q.contextQueue.map(\.id), [2, 4])
+    }
+
+    func testQueueMoveToUpNextKeepsPlayOrder() {
+        var q = editableQueue()
+        q.moveToUpNext([slot(.context, 3), slot(.context, 1)], atFront: true)
+        XCTAssertEqual(q.userUpNext.map(\.id), [3, 5, 90, 91])
+        XCTAssertEqual(q.contextQueue.map(\.id), [2, 4])
+
+        q.moveToUpNext([slot(.userUpNext, 0)], atFront: false)
+        XCTAssertEqual(q.userUpNext.map(\.id), [5, 90, 91, 3])
+    }
+
+    func testQueueJumpSkipsEarlierItemsInSectionOnly() {
+        var q = editableQueue()
+        XCTAssertEqual(q.jump(to: slot(.context, 2))?.id, 4)
+        XCTAssertEqual(q.current?.id, 4)
+        XCTAssertEqual(q.history.map(\.id), [1])
+        XCTAssertEqual(q.userUpNext.map(\.id), [90, 91], "Queued tracks are kept")
+        XCTAssertEqual(q.contextQueue.map(\.id), [5])
+
+        XCTAssertEqual(q.jump(to: slot(.userUpNext, 1))?.id, 91)
+        XCTAssertEqual(q.userUpNext.map(\.id), [])
+        XCTAssertNil(q.jump(to: slot(.autoplay, 0)))
+    }
+
     func testQueuePreviousRestartVsSwitch() {
         var q = PlaybackQueue()
         let list = [track(1), track(2), track(3)]

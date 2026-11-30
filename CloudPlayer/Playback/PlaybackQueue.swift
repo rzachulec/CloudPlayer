@@ -192,6 +192,96 @@ struct PlaybackQueue: Equatable, Sendable {
         autoplayQueue.removeAll()
     }
 
+    // MARK: - Editing the upcoming queue (Up Next drawer)
+
+    /// The editable parts of the upcoming queue, in play order.
+    enum Section: Int, Hashable, Sendable, CaseIterable {
+        case userUpNext, context, autoplay
+    }
+
+    /// A position in the upcoming queue.
+    struct Slot: Hashable, Sendable {
+        let section: Section
+        let index: Int
+    }
+
+    func tracks(in section: Section) -> [SCTrack] {
+        switch section {
+        case .userUpNext: return userUpNext
+        case .context: return contextQueue
+        case .autoplay: return autoplayQueue
+        }
+    }
+
+    func track(at slot: Slot) -> SCTrack? {
+        let list = tracks(in: slot.section)
+        return list.indices.contains(slot.index) ? list[slot.index] : nil
+    }
+
+    mutating func move(in section: Section, fromOffsets source: IndexSet, toOffset destination: Int) {
+        switch section {
+        case .userUpNext:
+            moveElements(in: &userUpNext, fromOffsets: source, toOffset: destination)
+        case .context:
+            moveElements(in: &contextQueue, fromOffsets: source, toOffset: destination)
+            // With shuffle off the visible order *is* the context order: keep it when shuffle toggles.
+            if !shuffle { unshuffledContext = contextQueue }
+        case .autoplay:
+            moveElements(in: &autoplayQueue, fromOffsets: source, toOffset: destination)
+        }
+    }
+
+    /// Removes the tracks at `slots` (any sections, any order).
+    mutating func remove(_ slots: Set<Slot>) {
+        _ = take(slots)
+    }
+
+    /// Moves the tracks at `slots` into Queued, keeping their play order: to the front ("Play Next")
+    /// or the end ("Play Later").
+    mutating func moveToUpNext(_ slots: Set<Slot>, atFront: Bool) {
+        let moving = take(slots)
+        if atFront {
+            userUpNext.insert(contentsOf: moving, at: 0)
+        } else {
+            userUpNext.append(contentsOf: moving)
+        }
+    }
+
+    /// Plays the track at `slot` now. Tracks queued ahead of it in the same section are skipped;
+    /// other sections are untouched (Queued tracks still play before the rest of the context).
+    mutating func jump(to slot: Slot) -> SCTrack? {
+        guard let target = track(at: slot) else { return nil }
+        if let prev = current {
+            history.append(prev)
+            if history.count > 200 { history.removeFirst(history.count - 200) }
+        }
+        let skipped = Set((0...slot.index).map { Slot(section: slot.section, index: $0) })
+        _ = take(skipped)
+        current = target
+        return target
+    }
+
+    /// Removes and returns the tracks at `slots` in play order (section order, then index).
+    private mutating func take(_ slots: Set<Slot>) -> [SCTrack] {
+        let ordered = slots.sorted { ($0.section.rawValue, $0.index) < ($1.section.rawValue, $1.index) }
+        let taken = ordered.compactMap { track(at: $0) }
+        for section in Section.allCases {
+            let offsets = IndexSet(slots.filter { $0.section == section }.map(\.index))
+            guard !offsets.isEmpty else { continue }
+            switch section {
+            case .userUpNext:
+                removeUserUpNext(at: offsets)
+            case .context:
+                removeFromContext(at: offsets)
+            case .autoplay:
+                for idx in offsets.sorted(by: >) where autoplayQueue.indices.contains(idx) {
+                    autoplayQueue.remove(at: idx)
+                }
+            }
+        }
+        return taken
+    }
+
     private func moveElements(in array: inout [SCTrack], fromOffsets source: IndexSet, toOffset destination: Int) {
         let moving = source.sorted().compactMap { array.indices.contains($0) ? array[$0] : nil }
         for idx in source.sorted(by: >) where array.indices.contains(idx) {

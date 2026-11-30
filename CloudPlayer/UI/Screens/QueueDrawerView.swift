@@ -1,9 +1,16 @@
+import AppKit
 import SwiftUI
 
-/// Reorderable native Up Next queue drawer with Now Playing, drag-to-reorder Queued items,
-/// active context queue, and Autoplay toggle.
+/// Up Next drawer. The queue is local, so every part of it is editable:
+/// - drag to reorder within Queued, the current context, and Autoplay
+/// - right-click (or multi-select and right-click) for Play Now / Play Next / Play Later / Remove
+/// - ⌫ removes the selection, double-click / Return plays a row now
 struct QueueDrawerView: View {
     @Bindable var app: AppController
+    @State private var selection: Set<QueueRow> = []
+
+    private static let contextLimit = 100
+    private static let autoplayLimit = 30
 
     var body: some View {
         let audio = app.audio
@@ -13,9 +20,12 @@ struct QueueDrawerView: View {
                     .font(.system(size: 14, weight: .semibold))
                 Spacer()
                 if audio.queue.upcomingCount > 0 {
-                    Button("Clear") { audio.clearUpcoming() }
-                        .buttonStyle(.link)
-                        .font(.system(size: 12))
+                    Button("Clear") {
+                        selection = []
+                        audio.clearUpcoming()
+                    }
+                    .buttonStyle(.link)
+                    .font(.system(size: 12))
                 }
             }
             .padding(.horizontal, 14)
@@ -23,46 +33,32 @@ struct QueueDrawerView: View {
 
             Divider()
 
-            List {
+            List(selection: $selection) {
                 if let current = audio.currentTrack {
                     Section("Now Playing") {
-                        queueRow(current, isCurrent: true, onRemove: nil)
+                        QueueRowView(track: current, isCurrent: true, onRemove: nil)
+                            .tag(QueueRow.nowPlaying)
                     }
                 }
 
-                if !audio.queue.userUpNext.isEmpty {
-                    Section("Queued") {
-                        ForEach(Array(audio.queue.userUpNext.enumerated()), id: \.element.id) { idx, track in
-                            queueRow(track, isCurrent: false) {
-                                audio.removeUserUpNext(at: IndexSet(integer: idx))
-                            }
-                        }
-                        .onMove { source, destination in
-                            audio.moveUserUpNext(fromOffsets: source, toOffset: destination)
-                        }
-                    }
-                }
-
-                if !audio.queue.contextQueue.isEmpty {
-                    Section("From \(audio.queue.contextTitle ?? "Queue")") {
-                        ForEach(Array(audio.queue.contextQueue.prefix(60).enumerated()), id: \.element.id) { idx, track in
-                            queueRow(track, isCurrent: false) {
-                                audio.removeFromContext(at: IndexSet(integer: idx))
-                            }
-                        }
-                    }
-                }
-
-                if audio.queue.autoplayEnabled && !audio.queue.autoplayQueue.isEmpty {
-                    Section("Autoplay") {
-                        ForEach(audio.queue.autoplayQueue.prefix(20)) { track in
-                            queueRow(track, isCurrent: false, onRemove: nil)
-                        }
-                    }
+                section(.userUpNext, title: "Queued", limit: nil)
+                section(.context, title: "From \(audio.queue.contextTitle ?? "Queue")", limit: Self.contextLimit)
+                if audio.queue.autoplayEnabled {
+                    section(.autoplay, title: "Autoplay", limit: Self.autoplayLimit)
                 }
             }
             .listStyle(.inset)
             .scrollContentBackground(.hidden)
+            .contextMenu(forSelectionType: QueueRow.self) { rows in
+                menu(for: rows)
+            } primaryAction: { rows in
+                guard rows.count == 1, case .slot(let slot)? = rows.first else { return }
+                selection = []
+                audio.playQueued(slot)
+            }
+            .onDeleteCommand {
+                remove(slots(in: selection))
+            }
 
             Divider()
 
@@ -83,7 +79,121 @@ struct QueueDrawerView: View {
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    private func queueRow(_ track: SCTrack, isCurrent: Bool, onRemove: (() -> Void)?) -> some View {
+    @ViewBuilder
+    private func section(_ section: PlaybackQueue.Section, title: String, limit: Int?) -> some View {
+        let tracks = app.audio.queue.tracks(in: section)
+        if !tracks.isEmpty {
+            let shown = limit.map { min($0, tracks.count) } ?? tracks.count
+            Section(title) {
+                // Rows are identified by position: the same track can be queued more than once.
+                ForEach(0..<shown, id: \.self) { index in
+                    let slot = PlaybackQueue.Slot(section: section, index: index)
+                    QueueRowView(track: tracks[index], isCurrent: false) {
+                        remove([slot])
+                    }
+                    .tag(QueueRow.slot(slot))
+                }
+                .onMove { source, destination in
+                    selection = []
+                    app.audio.moveQueued(in: section, fromOffsets: source, toOffset: destination)
+                }
+            }
+        }
+    }
+
+    // MARK: - Context menu
+
+    @ViewBuilder
+    private func menu(for rows: Set<QueueRow>) -> some View {
+        let audio = app.audio
+        let slots = slots(in: rows)
+        if rows.count == 1, let row = rows.first, let track = track(for: row) {
+            if case .slot(let slot) = row {
+                Button("Play Now", systemImage: "play.fill") {
+                    selection = []
+                    audio.playQueued(slot)
+                }
+                if slot != PlaybackQueue.Slot(section: .userUpNext, index: 0) {
+                    Button("Play Next", systemImage: "text.insert") { moveToUpNext(slots, atFront: true) }
+                }
+                Button("Play Later", systemImage: "text.line.last.and.arrowtriangle.forward") {
+                    moveToUpNext(slots, atFront: false)
+                }
+                Button("Remove from Queue", systemImage: "minus.circle") { remove(slots) }
+                Divider()
+            }
+            Button("Go to Track", systemImage: "waveform") {
+                app.router.navigate(to: .track(track))
+            }
+            if let user = track.user {
+                Button("Go to Artist", systemImage: "person.crop.circle") {
+                    app.router.navigate(to: .user(user))
+                }
+            }
+            let liked = app.library.isLiked(track.id)
+            Button(liked ? "Unlike" : "Like", systemImage: liked ? "heart.slash" : "heart") {
+                app.toggleLike(track)
+            }
+            if let url = track.permalinkURL {
+                Divider()
+                ContextShareSubmenu(url: url) {
+                    app.showToast("Copied link")
+                }
+                Button("Open on SoundCloud", systemImage: "safari") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+        } else if !slots.isEmpty {
+            let n = slots.count
+            Button("Play \(n) Next", systemImage: "text.insert") { moveToUpNext(slots, atFront: true) }
+            Button("Play \(n) Later", systemImage: "text.line.last.and.arrowtriangle.forward") {
+                moveToUpNext(slots, atFront: false)
+            }
+            Button("Remove \(n) from Queue", systemImage: "minus.circle") { remove(slots) }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func slots(in rows: Set<QueueRow>) -> Set<PlaybackQueue.Slot> {
+        Set(rows.compactMap { row in
+            if case .slot(let slot) = row { return slot }
+            return nil
+        })
+    }
+
+    private func track(for row: QueueRow) -> SCTrack? {
+        switch row {
+        case .nowPlaying: return app.audio.currentTrack
+        case .slot(let slot): return app.audio.queue.track(at: slot)
+        }
+    }
+
+    private func remove(_ slots: Set<PlaybackQueue.Slot>) {
+        guard !slots.isEmpty else { return }
+        selection = []
+        app.audio.removeQueued(slots)
+    }
+
+    private func moveToUpNext(_ slots: Set<PlaybackQueue.Slot>, atFront: Bool) {
+        selection = []
+        app.audio.moveQueuedToUpNext(slots, atFront: atFront)
+    }
+}
+
+/// Selection identity for drawer rows. Positions, not track IDs, so duplicates stay distinct.
+private enum QueueRow: Hashable {
+    case nowPlaying
+    case slot(PlaybackQueue.Slot)
+}
+
+private struct QueueRowView: View {
+    let track: SCTrack
+    let isCurrent: Bool
+    let onRemove: (() -> Void)?
+    @State private var isHovered = false
+
+    var body: some View {
         HStack(spacing: 9) {
             CachedArtwork(url: track.resolvedArtworkURL(size: .small), size: 34, cornerRadius: 4)
             VStack(alignment: .leading, spacing: 1) {
@@ -99,18 +209,17 @@ struct QueueDrawerView: View {
             Spacer(minLength: 4)
             if let onRemove {
                 Button(action: onRemove) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.tertiary)
+                    Image(systemName: "minus.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .opacity(isHovered ? 1 : 0)
                 .help("Remove from queue")
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture {
-            guard !isCurrent else { return }
-            app.audio.play(track: track, inContext: app.audio.queue.contextQueue, contextTitle: app.audio.queue.contextTitle)
-        }
+        .onHover { isHovered = $0 }
     }
 }
