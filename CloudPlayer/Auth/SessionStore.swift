@@ -29,6 +29,34 @@ struct SoundCloudSession: Codable, Equatable, Sendable {
         self.avatarURL = avatarURL
         self.updatedAt = updatedAt
     }
+
+    /// Expiry of the access token. SoundCloud issues RS256 `at+JWT` access tokens
+    /// (issuer `secure.soundcloud.com`) that live for 24h, so we read `exp` locally instead of
+    /// waiting for a 401. Returns `nil` for opaque (non-JWT) tokens.
+    var accessTokenExpiry: Date? { Self.jwtClaims(oauthToken)?.exp }
+
+    /// The OAuth client that minted the access token; refresh must be performed against the same one.
+    var tokenClientID: String? { Self.jwtClaims(oauthToken)?.clientID }
+
+    private struct JWTClaims: Decodable {
+        let exp: Date?
+        let clientID: String?
+        enum CodingKeys: String, CodingKey { case exp, clientID = "client_id" }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            exp = (try? c.decode(Double.self, forKey: .exp)).map(Date.init(timeIntervalSince1970:))
+            clientID = try? c.decode(String.self, forKey: .clientID)
+        }
+    }
+
+    private static func jwtClaims(_ token: String) -> JWTClaims? {
+        let parts = token.split(separator: ".")
+        guard parts.count == 3 else { return nil }
+        var b64 = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        b64 += String(repeating: "=", count: (4 - b64.count % 4) % 4)
+        guard let data = Data(base64Encoded: b64) else { return nil }
+        return try? JSONDecoder().decode(JWTClaims.self, from: data)
+    }
 }
 
 protocol SessionPersistence: Sendable {
@@ -179,6 +207,18 @@ final class SessionStore {
     func updateClientID(_ clientID: String) {
         guard var current = session, !clientID.isEmpty, current.clientID != clientID else { return }
         current.clientID = clientID
+        current.updatedAt = Date()
+        session = current
+        try? persistence.save(current)
+    }
+
+    /// Persists a refreshed access token (and the rotated refresh token, when the server issues one).
+    func updateTokens(accessToken: String, refreshToken: String?) {
+        guard var current = session, !accessToken.isEmpty else { return }
+        current.oauthToken = accessToken
+        if let refreshToken, !refreshToken.isEmpty {
+            current.refreshToken = refreshToken
+        }
         current.updatedAt = Date()
         session = current
         try? persistence.save(current)

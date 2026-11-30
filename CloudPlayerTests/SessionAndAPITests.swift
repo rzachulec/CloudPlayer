@@ -142,6 +142,138 @@ final class SessionAndAPITests: XCTestCase {
         let updatedCID = await api.currentClientID()
         XCTAssertEqual(updatedCID, "FreshClientID1234567890123456")
     }
+
+    // MARK: - Token refresh
+
+    private static func makeJWT(exp: Date, clientID: String = "jwt_cid") -> String {
+        func b64(_ s: String) -> String {
+            Data(s.utf8).base64EncodedString()
+                .replacingOccurrences(of: "=", with: "")
+                .replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_")
+        }
+        let claims = #"{"exp":\#(Int(exp.timeIntervalSince1970)),"client_id":"\#(clientID)","sub":"x"}"#
+        return "\(b64(#"{"alg":"RS256","typ":"at+JWT"}"#)).\(b64(claims)).sig"
+    }
+
+    private static func mockSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockURLProtocol.self]
+        return URLSession(configuration: config)
+    }
+
+    private static func ok(_ req: URLRequest, _ body: String) -> (HTTPURLResponse, Data) {
+        (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+    }
+
+    private static func status(_ req: URLRequest, _ code: Int) -> (HTTPURLResponse, Data) {
+        (HTTPURLResponse(url: req.url!, statusCode: code, httpVersion: nil, headerFields: nil)!, Data())
+    }
+
+    private static func formBody(_ req: URLRequest) -> [String: String] {
+        var data = req.httpBody ?? Data()
+        if data.isEmpty, let stream = req.httpBodyStream {
+            stream.open(); defer { stream.close() }
+            var buf = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let n = stream.read(&buf, maxLength: buf.count)
+                if n <= 0 { break }
+                data.append(buf, count: n)
+            }
+        }
+        var out: [String: String] = [:]
+        for pair in String(decoding: data, as: UTF8.self).split(separator: "&") {
+            let kv = pair.split(separator: "=", maxSplits: 1).map { String($0).removingPercentEncoding ?? String($0) }
+            if kv.count == 2 { out[kv[0]] = kv[1] }
+        }
+        return out
+    }
+
+    func testJWTExpiryAndClientIDDecoding() {
+        let exp = Date(timeIntervalSince1970: 1_800_000_000)
+        let session = SoundCloudSession(oauthToken: Self.makeJWT(exp: exp, clientID: "abc"))
+        XCTAssertEqual(session.accessTokenExpiry, exp)
+        XCTAssertEqual(session.tokenClientID, "abc")
+        XCTAssertNil(SoundCloudSession(oauthToken: "opaque_token").accessTokenExpiry)
+    }
+
+    func testExpiredTokenIsRefreshedBeforeRequest() async throws {
+        let expired = Self.makeJWT(exp: Date().addingTimeInterval(-60))
+        let fresh = Self.makeJWT(exp: Date().addingTimeInterval(86_400))
+        var refreshCalls = 0
+        MockURLProtocol.handler = { req in
+            let url = req.url!.absoluteString
+            if url == SoundCloudAPI.tokenURL.absoluteString {
+                refreshCalls += 1
+                let form = Self.formBody(req)
+                XCTAssertEqual(form["grant_type"], "refresh_token")
+                XCTAssertEqual(form["refresh_token"], "rt_old")
+                XCTAssertEqual(form["client_id"], "jwt_cid")
+                return Self.ok(req, #"{"access_token":"\#(fresh)","refresh_token":"rt_new","expires_in":86400}"#)
+            }
+            XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "OAuth \(fresh)")
+            return Self.ok(req, #"{"id":1,"username":"u"}"#)
+        }
+
+        let persisted = TokenBox()
+        let api = SoundCloudAPI(session: Self.mockSession())
+        await api.setOnTokensRefreshed { a, r in persisted.set(a, r) }
+        await api.configure(session: SoundCloudSession(oauthToken: expired, refreshToken: "rt_old", clientID: "cid"))
+
+        _ = try await api.fetchCurrentUser()
+        XCTAssertEqual(refreshCalls, 1)
+        XCTAssertEqual(persisted.access, fresh)
+        XCTAssertEqual(persisted.refresh, "rt_new")
+    }
+
+    func testUnauthorizedTriggersRefreshAndRetry() async throws {
+        let validLooking = Self.makeJWT(exp: Date().addingTimeInterval(3_600))
+        let fresh = Self.makeJWT(exp: Date().addingTimeInterval(86_400))
+        MockURLProtocol.handler = { req in
+            if req.url!.absoluteString == SoundCloudAPI.tokenURL.absoluteString {
+                return Self.ok(req, #"{"access_token":"\#(fresh)"}"#)
+            }
+            if req.value(forHTTPHeaderField: "Authorization") == "OAuth \(fresh)" {
+                return Self.ok(req, #"{"id":2,"username":"u"}"#)
+            }
+            return Self.status(req, 401)
+        }
+        let api = SoundCloudAPI(session: Self.mockSession())
+        await api.configure(session: SoundCloudSession(oauthToken: validLooking, refreshToken: "rt", clientID: "cid"))
+        let user = try await api.fetchCurrentUser()
+        XCTAssertEqual(user.id, 2)
+    }
+
+    func testRejectedRefreshTokenReportsSessionRejected() async {
+        let expired = Self.makeJWT(exp: Date().addingTimeInterval(-60))
+        MockURLProtocol.handler = { req in
+            if req.url!.absoluteString == SoundCloudAPI.tokenURL.absoluteString {
+                return Self.status(req, 400)
+            }
+            XCTFail("API should not be called with a dead session")
+            return Self.status(req, 401)
+        }
+        let rejected = TokenBox()
+        let api = SoundCloudAPI(session: Self.mockSession())
+        await api.setOnSessionRejected { rejected.set("rejected", nil) }
+        await api.configure(session: SoundCloudSession(oauthToken: expired, refreshToken: "dead", clientID: "cid"))
+        do {
+            _ = try await api.fetchCurrentUser()
+            XCTFail("Expected unauthenticated")
+        } catch {
+            XCTAssertEqual(error as? SoundCloudAPIError, .unauthenticated)
+        }
+        XCTAssertEqual(rejected.access, "rejected")
+    }
+}
+
+private final class TokenBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _access: String?
+    private var _refresh: String?
+    var access: String? { lock.withLock { _access } }
+    var refresh: String? { lock.withLock { _refresh } }
+    func set(_ a: String, _ r: String?) { lock.withLock { _access = a; _refresh = r } }
 }
 
 private final class MockURLProtocol: URLProtocol {

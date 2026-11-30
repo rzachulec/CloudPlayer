@@ -39,9 +39,17 @@ actor SoundCloudAPI {
 
     private let session: URLSession
     private let logger = Logger(subsystem: "local.cloudplayer", category: "SoundCloudAPI")
+    static let tokenURL = URL(string: "https://secure.soundcloud.com/oauth/token")!
+
     private var oauthToken: String?
+    private var refreshToken: String?
+    private var tokenClientID: String?
+    private var tokenExpiry: Date?
     private var clientID: String?
     private var onClientIDUpdated: (@Sendable (String) -> Void)?
+    private var onTokensRefreshed: (@Sendable (String, String?) -> Void)?
+    private var onSessionRejected: (@Sendable () -> Void)?
+    private var refreshTask: Task<String, Error>?
 
     init(
         session: URLSession = SoundCloudAPI.makeDefaultSession(),
@@ -65,6 +73,10 @@ actor SoundCloudAPI {
 
     func configure(session scSession: SoundCloudSession?) {
         self.oauthToken = scSession?.oauthToken
+        self.refreshToken = scSession?.refreshToken
+        self.tokenClientID = scSession?.tokenClientID
+        self.tokenExpiry = scSession?.accessTokenExpiry
+        if scSession == nil { refreshTask?.cancel(); refreshTask = nil }
         if let cid = scSession?.clientID, !cid.isEmpty {
             self.clientID = cid
         } else if scSession == nil {
@@ -78,6 +90,124 @@ actor SoundCloudAPI {
 
     func currentClientID() -> String? {
         clientID
+    }
+
+    /// Called with (accessToken, rotatedRefreshToken) after every successful refresh so it can be persisted.
+    func setOnTokensRefreshed(_ handler: (@Sendable (String, String?) -> Void)?) {
+        self.onTokensRefreshed = handler
+    }
+
+    /// Called when SoundCloud rejects the session and a token refresh could not rescue it.
+    func setOnSessionRejected(_ handler: (@Sendable () -> Void)?) {
+        self.onSessionRejected = handler
+    }
+
+    func accessTokenExpiry() -> Date? {
+        tokenExpiry
+    }
+
+    // MARK: - Token Refresh
+
+    private struct TokenResponse: Decodable {
+        let accessToken: String
+        let refreshToken: String?
+        enum CodingKeys: String, CodingKey {
+            case accessToken = "access_token"
+            case refreshToken = "refresh_token"
+        }
+    }
+
+    /// Exchanges the stored refresh token for a new access token. Concurrent callers share one
+    /// in-flight request, which matters because SoundCloud may rotate the refresh token per use.
+    /// Throws `.unauthenticated` when the refresh token itself is rejected (or missing).
+    @discardableResult
+    func refreshAccessToken() async throws -> String {
+        if let inFlight = refreshTask {
+            return try await inFlight.value
+        }
+        guard let rt = refreshToken, !rt.isEmpty else {
+            throw SoundCloudAPIError.unauthenticated
+        }
+        guard let cid = tokenClientID ?? clientID, !cid.isEmpty else {
+            throw SoundCloudAPIError.unauthenticated
+        }
+        let task = Task { try await performRefresh(refreshToken: rt, clientID: cid) }
+        refreshTask = task
+        defer { refreshTask = nil }
+        return try await task.value
+    }
+
+    private func performRefresh(refreshToken rt: String, clientID cid: String) async throws -> String {
+        var req = URLRequest(url: Self.tokenURL)
+        req.httpMethod = "POST"
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("https://soundcloud.com", forHTTPHeaderField: "Origin")
+        req.setValue("https://soundcloud.com/", forHTTPHeaderField: "Referer")
+        req.httpBody = Self.formEncode([
+            ("grant_type", "refresh_token"),
+            ("client_id", cid),
+            ("refresh_token", rt),
+        ])
+
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse else { throw SoundCloudAPIError.invalidResponse }
+        guard (200...299).contains(http.statusCode) else {
+            logger.warning("Token refresh failed with HTTP \(http.statusCode)")
+            // 400 invalid_grant / 401 invalid_client: the refresh token is dead; user must sign in again.
+            if http.statusCode == 400 || http.statusCode == 401 {
+                throw SoundCloudAPIError.unauthenticated
+            }
+            throw SoundCloudAPIError.httpStatus(http.statusCode, String(data: data.prefix(200), encoding: .utf8))
+        }
+        let decoded: TokenResponse
+        do {
+            decoded = try JSONDecoder().decode(TokenResponse.self, from: data)
+        } catch {
+            throw SoundCloudAPIError.decodingFailed(error.localizedDescription)
+        }
+        // Ignore the result if we were signed out (or re-signed-in) while the request was in flight.
+        guard refreshToken == rt else { throw CancellationError() }
+
+        oauthToken = decoded.accessToken
+        if let rotated = decoded.refreshToken, !rotated.isEmpty {
+            refreshToken = rotated
+        }
+        let probe = SoundCloudSession(oauthToken: decoded.accessToken)
+        tokenExpiry = probe.accessTokenExpiry
+        if let newCID = probe.tokenClientID { tokenClientID = newCID }
+        logger.info("Refreshed SoundCloud access token (expires \(self.tokenExpiry?.description ?? "unknown", privacy: .public))")
+        onTokensRefreshed?(decoded.accessToken, decoded.refreshToken)
+        return decoded.accessToken
+    }
+
+    /// Proactively refreshes when the access token is expired or about to expire. Network failures are
+    /// swallowed (the request proceeds with the old token and the 401 path decides).
+    private func tokenForRequest() async throws -> String {
+        guard let token = oauthToken, !token.isEmpty else { throw SoundCloudAPIError.unauthenticated }
+        guard let expiry = tokenExpiry, expiry.timeIntervalSinceNow < 120,
+              let rt = refreshToken, !rt.isEmpty else {
+            return token
+        }
+        do {
+            return try await refreshAccessToken()
+        } catch SoundCloudAPIError.unauthenticated where expiry.timeIntervalSinceNow <= 0 {
+            onSessionRejected?()
+            throw SoundCloudAPIError.unauthenticated
+        } catch {
+            return oauthToken ?? token
+        }
+    }
+
+    private static func formEncode(_ pairs: [(String, String)]) -> Data {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        let body = pairs.map { key, value in
+            let k = key.addingPercentEncoding(withAllowedCharacters: allowed) ?? key
+            let v = value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+            return "\(k)=\(v)"
+        }.joined(separator: "&")
+        return Data(body.utf8)
     }
 
     // MARK: - Endpoints
@@ -407,11 +537,10 @@ actor SoundCloudAPI {
         query: [URLQueryItem] = [],
         method: String = "GET",
         body: Data? = nil,
-        allowClientIDRefresh: Bool = true
+        allowClientIDRefresh: Bool = true,
+        allowTokenRefresh: Bool = true
     ) async throws -> Data {
-        guard let token = oauthToken, !token.isEmpty else {
-            throw SoundCloudAPIError.unauthenticated
-        }
+        let token = try await tokenForRequest()
 
         let cid: String
         if let existing = clientID, !existing.isEmpty {
@@ -430,6 +559,28 @@ actor SoundCloudAPI {
             return data
         }
 
+        // Expired/revoked access token: refresh it once and retry (most common cause of a 401).
+        if http.statusCode == 401, allowTokenRefresh, let rt = refreshToken, !rt.isEmpty {
+            logger.notice("HTTP 401 on \(path, privacy: .public) — attempting token refresh")
+            do {
+                try await refreshAccessToken()
+                return try await sendData(
+                    path: path,
+                    query: query,
+                    method: method,
+                    body: body,
+                    allowClientIDRefresh: allowClientIDRefresh,
+                    allowTokenRefresh: false
+                )
+            } catch SoundCloudAPIError.unauthenticated {
+                // Refresh token rejected, or the fresh token was still refused: fall through to client_id check.
+            } catch let err as SoundCloudAPIError {
+                throw err
+            } catch {
+                // Network failure during refresh: fall through so we don't sign the user out spuriously.
+            }
+        }
+
         // If client_id rotated, refresh it once from soundcloud.com JS bundles and retry.
         if (http.statusCode == 401 || http.statusCode == 403), allowClientIDRefresh {
             logger.notice("HTTP \(http.statusCode) on \(path, privacy: .public) — attempting client_id refresh")
@@ -439,10 +590,12 @@ actor SoundCloudAPI {
                     query: query,
                     method: method,
                     body: body,
-                    allowClientIDRefresh: false
+                    allowClientIDRefresh: false,
+                    allowTokenRefresh: false
                 )
             }
             if http.statusCode == 401 {
+                onSessionRejected?()
                 throw SoundCloudAPIError.unauthenticated
             }
         }

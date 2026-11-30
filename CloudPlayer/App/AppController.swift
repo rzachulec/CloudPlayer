@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Nuke
 import Observation
@@ -60,6 +61,8 @@ final class AppController {
     private var trackCommentsInFlight: Set<Int> = []
     private var prefetchedArtURLs: Set<URL> = []
     private let imagePrefetcher = ImagePrefetcher()
+    private var tokenRefreshLoop: Task<Void, Never>?
+    private var lifecycleObservers: [NSObjectProtocol] = []
 
     private let logger = Logger(subsystem: "local.cloudplayer", category: "AppController")
 
@@ -102,11 +105,80 @@ final class AppController {
                     store.updateClientID(newID)
                 }
             }
+            await api.setOnTokensRefreshed { access, refresh in
+                Task { @MainActor in
+                    store.updateTokens(accessToken: access, refreshToken: refresh)
+                }
+            }
+            await api.setOnSessionRejected { [weak self] in
+                Task { @MainActor in await self?.handleSessionRejected() }
+            }
             await api.configure(session: store.session)
             if store.state == .signedIn {
+                // fetchCurrentUser refreshes first if the stored token already expired.
                 await validateSession()
             }
         }
+        installLifecycleObservers()
+    }
+
+    // MARK: - Background token renewal
+
+    /// SoundCloud access tokens live 24h. Renew ~15 min before expiry so the session never lapses
+    /// while the app is running; a wake-from-sleep or app activation re-arms the timer immediately.
+    private func scheduleTokenRefresh() {
+        tokenRefreshLoop?.cancel()
+        guard sessionStore.state == .signedIn else { return }
+        tokenRefreshLoop = Task { [weak self] in
+            var failureBackoff: TimeInterval = 60
+            while !Task.isCancelled {
+                guard let self, self.sessionStore.state == .signedIn else { return }
+                guard let expiry = await self.api.accessTokenExpiry() else { return }
+                let wait = expiry.timeIntervalSinceNow - 15 * 60
+                if wait > 0 {
+                    try? await Task.sleep(for: .seconds(min(wait, 6 * 3600)))
+                    continue
+                }
+                do {
+                    try await self.api.refreshAccessToken()
+                    failureBackoff = 60
+                } catch SoundCloudAPIError.unauthenticated {
+                    if expiry.timeIntervalSinceNow <= 0 {
+                        self.logger.warning("Refresh token rejected and access token expired; signing out")
+                        self.signOut(reason: SoundCloudAPIError.unauthenticated.localizedDescription)
+                        return
+                    }
+                    // Still valid for a bit: retry later, then sign out when it actually lapses.
+                    try? await Task.sleep(for: .seconds(max(60, min(expiry.timeIntervalSinceNow, 300))))
+                } catch is CancellationError {
+                    return
+                } catch {
+                    self.logger.notice("Token refresh failed (\(error.localizedDescription, privacy: .public)); retrying in \(Int(failureBackoff))s")
+                    try? await Task.sleep(for: .seconds(failureBackoff))
+                    failureBackoff = min(failureBackoff * 2, 15 * 60)
+                }
+            }
+        }
+    }
+
+    private func installLifecycleObservers() {
+        guard lifecycleObservers.isEmpty else { return }
+        let rearm: @Sendable (Notification) -> Void = { [weak self] _ in
+            Task { @MainActor in self?.scheduleTokenRefresh() }
+        }
+        lifecycleObservers = [
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification, object: nil, queue: .main, using: rearm),
+            NotificationCenter.default.addObserver(
+                forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main, using: rearm),
+        ]
+    }
+
+    /// A request got a 401 that token refresh couldn't fix. Confirm against `/me` before signing out,
+    /// since a single 401 can also mean a private/removed resource.
+    private func handleSessionRejected() async {
+        guard sessionStore.state == .signedIn, !isValidatingSession else { return }
+        await validateSession()
     }
 
     func handleAuthenticated(_ session: SoundCloudSession) {
@@ -128,14 +200,16 @@ final class AppController {
             let user = try await api.fetchCurrentUser()
             currentUser = user
             sessionStore.updateUser(user)
+            scheduleTokenRefresh()
             logger.info("Authenticated as \(user.username, privacy: .public) (id: \(user.id))")
         } catch let err as SoundCloudAPIError where err == .unauthenticated {
             logger.warning("Stored SoundCloud session rejected (401); signing out")
-            lastError = err.localizedDescription
-            signOut()
+            signOut(reason: err.localizedDescription)
         } catch {
             logger.error("Session validation failed: \(error.localizedDescription, privacy: .public)")
             lastError = error.localizedDescription
+            // Offline at launch etc.: keep the session and keep renewing it in the background.
+            scheduleTokenRefresh()
         }
     }
 
@@ -241,7 +315,9 @@ final class AppController {
         trackCommentsCache = trackCommentsCache.filter { keep.contains($0.key) }
     }
 
-    func signOut() {
+    func signOut(reason: String? = nil) {
+        tokenRefreshLoop?.cancel()
+        tokenRefreshLoop = nil
         audio.shutdown()
         library.reset()
         router.reset(to: .likes)
@@ -252,7 +328,7 @@ final class AppController {
             prefetchedArtURLs.removeAll()
         }
         currentUser = nil
-        lastError = nil
+        lastError = reason
         toast = nil
         sessionStore.signOut()
         Task {
