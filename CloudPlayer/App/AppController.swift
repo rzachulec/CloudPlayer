@@ -25,7 +25,8 @@ final class AppController {
     private(set) var currentUser: SCUser?
     private(set) var isValidatingSession = false
     private(set) var lastError: String?
-    var toast: NativeToast?
+    private(set) var toast: NativeToast?
+    @ObservationIgnored private let toastTimer = ToastTimer()
     private(set) var sessionHistory: [SCTrack] = []
     var focusTrack: SCTrack?
     var isFocusVisible = false
@@ -261,11 +262,24 @@ final class AppController {
         guard !trimmed.isEmpty else { return }
         let t = NativeToast(text: trimmed, artworkURL: artworkURL)
         toast = t
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(duration))
+        toastTimer.start(after: duration) { [weak self] in
             if self?.toast?.id == t.id {
                 self?.toast = nil
             }
+        }
+    }
+
+    func dismissToast() {
+        toastTimer.cancel()
+        toast = nil
+    }
+
+    /// Pauses auto-dismiss while the toast is hovered or its context menu is open.
+    func setToastHeld(_ held: Bool) {
+        if held {
+            toastTimer.hold()
+        } else {
+            toastTimer.release()
         }
     }
 
@@ -350,7 +364,7 @@ final class AppController {
         }
         currentUser = nil
         lastError = reason
-        toast = nil
+        dismissToast()
         sessionStore.signOut()
         Task {
             await api.configure(session: nil)
