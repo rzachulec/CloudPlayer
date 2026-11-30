@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: write
+  actions: read # look up whether CI already tested the release commit
 
 jobs:
   prepare:
@@ -27,6 +28,7 @@ jobs:
       version: ${{ steps.ver.outputs.version }}
       tag: ${{ steps.ver.outputs.tag }}
       prerelease: ${{ steps.ver.outputs.prerelease }}
+      tested: ${{ steps.ci.outputs.tested }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -71,6 +73,23 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
 
+      - name: Check whether CI already tested this commit
+        id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # A successful push run of the CI workflow on main ran the full test suite on this exact commit.
+          COUNT=$(gh api "repos/$GH_REPO/actions/workflows/build.yml/runs?head_sha=$GITHUB_SHA&event=push&status=success&branch=main" \
+            --jq '.total_count' 2>/dev/null || echo 0)
+          if [ "${COUNT:-0}" -gt 0 ]; then
+            echo "Commit $GITHUB_SHA already passed CI on main; skipping the test step."
+            echo "tested=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No successful CI run for $GITHUB_SHA on main; tests will run."
+            echo "tested=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Build ${{ needs.prepare.outputs.tag }}
     needs: prepare
@@ -79,6 +98,7 @@ jobs:
       version: ${{ needs.prepare.outputs.version }}
       channel: stable
       tag: ${{ needs.prepare.outputs.tag }}
+      run_tests: ${{ needs.prepare.outputs.tested != 'true' }}
 
   publish:
     name: Publish ${{ needs.prepare.outputs.tag }}
