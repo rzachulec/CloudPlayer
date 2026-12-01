@@ -99,6 +99,7 @@ jobs:
       channel: stable
       tag: ${{ needs.prepare.outputs.tag }}
       run_tests: ${{ needs.prepare.outputs.tested != 'true' }}
+    secrets: inherit
 
   publish:
     name: Publish ${{ needs.prepare.outputs.tag }}

@@ -32,6 +32,13 @@ on:
         required: false
         type: boolean
         default: true
+    secrets:
+      CP_SIGNING_P12:
+        description: Base64 PKCS#12 of the long-lived self-signed signing certificate.
+        required: false
+      CP_SIGNING_P12_PASSWORD:
+        description: Password of that PKCS#12.
+        required: false
 
 jobs:
   build:
@@ -174,11 +181,22 @@ jobs:
           test "$(lipo -archs "dist/apple-silicon/$APP_NAME.app/Contents/MacOS/$APP_NAME")" = arm64
           test "$(lipo -archs "dist/intel/$APP_NAME.app/Contents/MacOS/$APP_NAME")" = x86_64
 
-      - name: Create self-signed certificate
+      # One long-lived self-signed certificate (repo secret) signs every build. macOS keychain access
+      # is granted to the app's signature, which for a self-signed app includes its certificate: a
+      # fresh certificate per build made every update ask for the login keychain password again.
+      - name: Import signing certificate
         if: inputs.build_app
+        env:
+          P12_B64: ${{ secrets.CP_SIGNING_P12 }}
+          P12_PASSWORD: ${{ secrets.CP_SIGNING_P12_PASSWORD }}
         run: |
           WORK="$RUNNER_TEMP/sign"; mkdir -p "$WORK"; cd "$WORK"
-          cat > cert.cnf <<CNF
+          if [ -n "$P12_B64" ]; then
+            printf '%s' "$P12_B64" | base64 --decode > cert.p12
+            PASS="$P12_PASSWORD"
+          else
+            echo "::warning::CP_SIGNING_P12 isn't set: signing with a throwaway certificate, so installs of this build will ask for keychain access again."
+            cat > cert.cnf <<CNF
           [req]
           distinguished_name=dn
           x509_extensions=ext
@@ -190,25 +208,29 @@ jobs:
           keyUsage=critical,digitalSignature
           extendedKeyUsage=critical,codeSigning
           CNF
-          # System LibreSSL writes a PKCS#12 the macOS keychain can import.
-          /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
-            -keyout key.pem -out cert.pem -config cert.cnf
-          /usr/bin/openssl pkcs12 -export -inkey key.pem -in cert.pem \
-            -out cert.p12 -passout pass:ci -name "$CERT_NAME"
+            # System LibreSSL writes a PKCS#12 the macOS keychain can import.
+            /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+              -keyout key.pem -out cert.pem -config cert.cnf
+            PASS=ci
+            /usr/bin/openssl pkcs12 -export -inkey key.pem -in cert.pem \
+              -out cert.p12 -passout pass:$PASS -name "$CERT_NAME"
+            rm -f key.pem
+          fi
 
           KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
           security create-keychain -p ci "$KEYCHAIN"
           security set-keychain-settings "$KEYCHAIN"
           security unlock-keychain -p ci "$KEYCHAIN"
-          security import cert.p12 -k "$KEYCHAIN" -P ci -T /usr/bin/codesign
+          security import cert.p12 -k "$KEYCHAIN" -P "$PASS" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k ci "$KEYCHAIN" > /dev/null
           # codesign only finds identities in keychains on the user search list.
           security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
-          rm -f key.pem cert.p12
+          rm -f cert.p12
 
           # The cert is untrusted, so address the identity by its SHA-1 hash.
           HASH=$(security find-identity -p codesigning "$KEYCHAIN" | awk -v n="\"$CERT_NAME\"" 'index($0, n) {print $2; exit}')
           test -n "$HASH"
+          echo "Signing with certificate $HASH"
           echo "KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
           echo "SIGN_HASH=$HASH" >> "$GITHUB_ENV"
 
