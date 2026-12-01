@@ -287,7 +287,7 @@ private struct FocusBackdrop: View, Equatable {
             if let url {
                 LazyImage(request: ImageRequest(url: url, processors: [.gaussianBlur(radius: 7)])) { state in
                     if let image = state.image {
-                        BlendField(image: image, paused: reduceMotion)
+                        BlendField(image: image, paused: reduceMotion, inverted: colorScheme == .light)
                     }
                 }
                 .id(url)
@@ -299,7 +299,7 @@ private struct FocusBackdrop: View, Equatable {
             LinearGradient(
                 colors: colorScheme == .dark
                     ? [.black.opacity(0.14), .black.opacity(0.58)]
-                    : [.white.opacity(0.16), .white.opacity(0.62)],
+                    : [.white.opacity(0.06), .white.opacity(0.5)],
                 startPoint: .top,
                 endPoint: .bottom
             )
@@ -312,6 +312,8 @@ private struct FocusBackdrop: View, Equatable {
 private struct BlendField: View {
     let image: Image
     let paused: Bool
+    /// Light mode: flip the creases from black to bright so they glow instead of greying out under the white wash.
+    let inverted: Bool
 
     var body: some View {
         GeometryReader { geo in
@@ -339,8 +341,11 @@ private struct BlendField: View {
                         b.blendMode(.difference)
                     }
                     .compositingGroup()
+                    // Inverted, the creases become the brightest lines. Capped a bit below white
+                    // so luminosity blending still leaves room for the artwork's hue there.
+                    .colorInvert(inverted)
                     .blendMode(.luminosity)
-                    .opacity(0.65)
+                    .opacity(inverted ? 0.75 : 0.65)
                 }
                 // Safe to push now: every hue comes from the artwork, so this can't create false colours.
                 .saturation(1.4)
@@ -356,5 +361,17 @@ private struct BlendField: View {
             .aspectRatio(contentMode: .fill)
             .frame(width: side, height: side)
             .clipped()
+    }
+}
+
+private extension View {
+    /// Inverts and slightly darkens, so pure-black creases land at a bright-but-tinted luminance.
+    @ViewBuilder
+    func colorInvert(_ active: Bool) -> some View {
+        if active {
+            colorInvert().brightness(-0.12)
+        } else {
+            self
+        }
     }
 }
