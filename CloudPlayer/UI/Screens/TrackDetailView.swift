@@ -121,15 +121,15 @@ struct TrackDetailView: View {
                         if let genre = track.genre, !genre.isEmpty {
                             Text("#\(genre)")
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.92))
+                                .foregroundStyle(.bannerInk.opacity(0.92))
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 3)
-                                .background(.white.opacity(0.16), in: Capsule())
+                                .background(.bannerInk.opacity(0.16), in: Capsule())
                         }
                         if track.isPreviewOnly {
                             Text("Go+ Preview")
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.92))
+                                .foregroundStyle(.bannerInk.opacity(0.92))
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 3)
                                 .background(.orange.opacity(0.45), in: Capsule())
@@ -138,7 +138,7 @@ struct TrackDetailView: View {
 
                     Text(track.title)
                         .font(.system(size: isCompact ? 20 : 25, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.bannerInk)
                         .lineLimit(2)
 
                     Button {
@@ -148,7 +148,7 @@ struct TrackDetailView: View {
                     } label: {
                         Text(track.artistName)
                             .font(.system(size: isCompact ? 13.5 : 15, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.84))
+                            .foregroundStyle(.bannerInk.opacity(0.84))
                             .lineLimit(1)
                     }
                     .buttonStyle(.plain)
@@ -170,7 +170,7 @@ struct TrackDetailView: View {
                         }
                     }
                     .font(.system(size: isCompact ? 11 : 12).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.76))
+                    .foregroundStyle(.bannerInk.opacity(0.76))
 
                     HStack(spacing: 8) {
                         Button {
@@ -188,13 +188,13 @@ struct TrackDetailView: View {
                         }
                         .liquidGlassButton()
                         .controlSize(isCompact ? .regular : .large)
-                        .tint(isLiked ? .accentColor : .white)
+                        .tint(isLiked ? .accentColor : .bannerInk)
 
                         if let url = track.permalinkURL {
                             NativeShareButton(url: url)
                                 .liquidGlassButton()
                                 .controlSize(isCompact ? .regular : .large)
-                                .tint(.white)
+                                .tint(.bannerInk)
                         }
                     }
                     .padding(.top, 4)
@@ -213,10 +213,11 @@ struct TrackDetailView: View {
                     if isCurrent {
                         app.audio.seek(fraction: fraction)
                     } else {
+                        // Play from where the waveform was clicked.
                         app.audio.play(track: track, inContext: [track] + related, contextTitle: track.title)
+                        app.audio.seek(fraction: fraction)
                     }
                 }
-                .environment(\.colorScheme, .dark)
 
                 WaveformCommentsStrip(
                     comments: comments,
@@ -247,18 +248,12 @@ struct TrackDetailView: View {
             }
             .blur(radius: 48)
             .scaleEffect(1.25)
-            .overlay(
-                LinearGradient(
-                    colors: [.black.opacity(0.32), .black.opacity(0.62)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
+            .overlay(BannerWash(top: 0.32, bottom: 0.62))
         }
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(.white.opacity(0.10), lineWidth: 0.5)
+                .strokeBorder(.bannerInk.opacity(0.10), lineWidth: 0.5)
         )
     }
 
@@ -350,9 +345,6 @@ struct TrackDetailView: View {
                             app: app,
                             mode: .compact,
                             onPlay: {
-                                withAnimation(.timingCurve(0.16, 1, 0.3, 1, duration: 0.44)) {
-                                    app.router.navigate(to: .track(rel))
-                                }
                                 app.audio.play(track: rel, inContext: related, contextTitle: "Related to \(track.title)")
                             },
                             onArtistTap: { user in

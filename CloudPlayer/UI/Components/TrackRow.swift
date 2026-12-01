@@ -27,6 +27,7 @@ enum TrackListDisplayMode: String, CaseIterable, Identifiable {
 
 /// Reusable native track row supporting Compact and Waveform modes, hover play button,
 /// optimistic like toggle, and full native context menu.
+/// Clicks: cover plays/pauses, waveform plays from the clicked point, anywhere else opens the track page.
 struct NativeTrackRow: View {
     let track: SCTrack
     @Bindable var app: AppController
@@ -42,7 +43,9 @@ struct NativeTrackRow: View {
 
     var body: some View {
         HStack(alignment: mode == .waveform ? .top : .center, spacing: 12) {
-            artworkControl
+            Button(action: onPlay) { artworkControl }
+                .buttonStyle(.plain)
+                .help(isPlayingThis ? "Pause" : "Play")
             VStack(alignment: .leading, spacing: mode == .waveform ? 5 : 2) {
                 HStack(spacing: 6) {
                     Text(track.title)
@@ -97,6 +100,10 @@ struct NativeTrackRow: View {
                             app.audio.seek(fraction: fraction)
                         } else {
                             onPlay()
+                            // Start the new track from where the waveform was clicked.
+                            if app.audio.currentTrack?.id == track.id {
+                                app.audio.seek(fraction: fraction)
+                            }
                         }
                     }
                     .padding(.top, 2)
@@ -115,7 +122,9 @@ struct NativeTrackRow: View {
         )
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
-        .onTapGesture(perform: onPlay)
+        .onTapGesture {
+            app.router.navigate(to: .track(track))
+        }
         .contextMenu {
             TrackContextMenu(track: track, app: app, onPlay: onPlay)
         }

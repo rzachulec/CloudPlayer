@@ -52,6 +52,8 @@ final class AudioEngine {
     private var relatedTask: Task<Void, Never>?
     private var preloadedTrackID: Int?
     private var isScrubbing = false
+    /// A seek requested while a new track's stream is still resolving; applied once its item loads.
+    private var pendingStartPosition: Double?
 
     init(api: SoundCloudAPI) {
         self.api = api
@@ -211,6 +213,14 @@ final class AudioEngine {
             onStateChanged?()
             return
         }
+        if pendingStartPosition != nil {
+            // New track still resolving: seeking now would hit the previous item, so start
+            // the new one from here once it loads (e.g. clicking into a waveform to play).
+            pendingStartPosition = clamped
+            position = clamped
+            syncNowPlaying()
+            return
+        }
         isScrubbing = true
         position = clamped
         let target = CMTime(seconds: clamped, preferredTimescale: 600)
@@ -317,6 +327,7 @@ final class AudioEngine {
         // Optimistic immediate UI update for instant perceived response
         currentTrack = track
         position = startPosition
+        pendingStartPosition = startPosition
         duration = track.durationSeconds
         isPlaying = true
         isBuffering = true
@@ -342,10 +353,12 @@ final class AudioEngine {
                         }
                     }
                 }
+                let start = self.pendingStartPosition ?? startPosition
+                self.pendingStartPosition = nil
                 self.player.replaceCurrentItem(with: item)
                 self.player.volume = Float(self.volume)
-                if startPosition > 0 {
-                    self.player.seek(to: CMTime(seconds: startPosition, preferredTimescale: 600),
+                if start > 0 {
+                    self.player.seek(to: CMTime(seconds: start, preferredTimescale: 600),
                                      toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
                 }
                 self.player.play()
@@ -356,6 +369,7 @@ final class AudioEngine {
             } catch {
                 guard !Task.isCancelled, self.currentTrack?.id == trackID else { return }
                 self.logger.error("Stream resolve failed for track \(trackID): \(error.localizedDescription, privacy: .public)")
+                self.pendingStartPosition = nil
                 self.errorMessage = error.localizedDescription
                 self.isBuffering = false
                 self.isPlaying = false

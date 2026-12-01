@@ -84,19 +84,19 @@ struct ProfileView: View {
             }
             .frame(width: 118, height: 118)
             .clipShape(Circle())
-            .overlay(Circle().strokeBorder(.white.opacity(0.28), lineWidth: 1.5))
+            .overlay(Circle().strokeBorder(.bannerInk.opacity(0.28), lineWidth: 1.5))
             .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Text(user.displayName)
                         .font(.system(size: 28, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.bannerInk)
                         .lineLimit(1)
                     if user.verified == true {
                         Image(systemName: "checkmark.seal.fill")
                             .font(.system(size: 16))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(.bannerInk)
                     }
                 }
 
@@ -104,13 +104,13 @@ struct ProfileView: View {
                 if !loc.isEmpty {
                     Text(loc)
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.8))
+                        .foregroundStyle(.bannerInk.opacity(0.8))
                 }
 
                 if let bio = user.description?.trimmingCharacters(in: .whitespacesAndNewlines), !bio.isEmpty {
                     Text(bio)
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.76))
+                        .foregroundStyle(.bannerInk.opacity(0.76))
                         .lineLimit(2)
                 }
 
@@ -169,13 +169,13 @@ struct ProfileView: View {
                             )
                         }
                         .liquidGlassButton()
-                        .tint(.white)
+                        .tint(.bannerInk)
                     }
 
                     if let url = user.permalinkURL {
                         NativeShareButton(url: url)
                             .liquidGlassButton()
-                            .tint(.white)
+                            .tint(.bannerInk)
 
                         Button {
                             NSWorkspace.shared.open(url)
@@ -183,7 +183,7 @@ struct ProfileView: View {
                             Image(systemName: "safari")
                         }
                         .liquidGlassButton()
-                        .tint(.white)
+                        .tint(.bannerInk)
                         .help("Open on SoundCloud")
                     }
                 }
@@ -203,13 +203,7 @@ struct ProfileView: View {
                         blurredAvatarBackdrop
                     }
                 }
-                .overlay(
-                    LinearGradient(
-                        colors: [.black.opacity(0.18), .black.opacity(0.75)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
+                .overlay(BannerWash(top: 0.18, bottom: 0.75))
             } else {
                 blurredAvatarBackdrop
             }
@@ -217,7 +211,7 @@ struct ProfileView: View {
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(.white.opacity(0.10), lineWidth: 0.5)
+                .strokeBorder(.bannerInk.opacity(0.10), lineWidth: 0.5)
         )
     }
 
@@ -231,11 +225,13 @@ struct ProfileView: View {
                 Text(label)
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
             }
-            .foregroundStyle(.white.opacity(0.92))
+            .foregroundStyle(.bannerInk)
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
-            .background(.white.opacity(0.16), in: Capsule())
-            .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
+            // Frosted backing (light frost in light mode, dark in dark mode) so the label stays
+            // legible over busy banner photos; a thin tint alone took on the photo's contrast.
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(.bannerInk.opacity(0.12), lineWidth: 0.5))
         }
         .buttonStyle(.plain)
     }
@@ -250,13 +246,7 @@ struct ProfileView: View {
         }
         .blur(radius: 44)
         .scaleEffect(1.3)
-        .overlay(
-            LinearGradient(
-                colors: [.black.opacity(0.28), .black.opacity(0.68)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        )
+        .overlay(BannerWash(top: 0.28, bottom: 0.68))
     }
 
     // MARK: - Curated Overview Shelves
