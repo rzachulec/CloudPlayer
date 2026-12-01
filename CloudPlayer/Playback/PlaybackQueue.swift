@@ -52,6 +52,59 @@ struct PlaybackQueue: Equatable, Sendable {
         userUpNext.count + contextQueue.count + (autoplayEnabled ? autoplayQueue.count : 0)
     }
 
+    // MARK: - Persistence
+
+    /// Everything needed to rebuild the queue after a relaunch (or on another macOS user's copy).
+    struct Snapshot: Codable, Equatable, Sendable {
+        var history: [SCTrack]
+        var current: SCTrack?
+        var userUpNext: [SCTrack]
+        var contextQueue: [SCTrack]
+        var autoplayQueue: [SCTrack]
+        var contextTitle: String?
+        var shuffle: Bool
+        var repeatMode: PlaybackRepeatMode
+        var unshuffledContext: [SCTrack]
+        var fullContextSnapshot: [SCTrack]
+    }
+
+    /// Long contexts (e.g. thousands of Likes) are capped so the saved file stays small.
+    static let snapshotContextLimit = 1_000
+    static let snapshotHistoryLimit = 50
+
+    var snapshot: Snapshot {
+        let cap = Self.snapshotContextLimit
+        return Snapshot(
+            history: Array(history.suffix(Self.snapshotHistoryLimit)),
+            current: current,
+            userUpNext: Array(userUpNext.prefix(cap)),
+            contextQueue: Array(contextQueue.prefix(cap)),
+            autoplayQueue: Array(autoplayQueue.prefix(cap)),
+            contextTitle: contextTitle,
+            shuffle: shuffle,
+            repeatMode: repeatMode,
+            unshuffledContext: Array(unshuffledContext.prefix(cap)),
+            fullContextSnapshot: Array(fullContextSnapshot.prefix(cap))
+        )
+    }
+
+    /// Rebuilds from a snapshot. `autoplayEnabled` stays a local preference.
+    init(snapshot s: Snapshot, autoplayEnabled: Bool) {
+        history = s.history
+        current = s.current
+        userUpNext = s.userUpNext
+        contextQueue = s.contextQueue
+        autoplayQueue = s.autoplayQueue
+        contextTitle = s.contextTitle
+        shuffle = s.shuffle
+        repeatMode = s.repeatMode
+        unshuffledContext = s.unshuffledContext
+        fullContextSnapshot = s.fullContextSnapshot
+        self.autoplayEnabled = autoplayEnabled
+    }
+
+    init() {}
+
     /// Starts playing `track` within `context` (e.g., clicking row N in Likes or a Playlist).
     mutating func play(track: SCTrack, inContext context: [SCTrack], contextTitle: String? = nil) {
         if let prev = current, prev.id != track.id {
@@ -190,6 +243,96 @@ struct PlaybackQueue: Equatable, Sendable {
         contextQueue.removeAll()
         unshuffledContext.removeAll()
         autoplayQueue.removeAll()
+    }
+
+    // MARK: - Editing the upcoming queue (Up Next drawer)
+
+    /// The editable parts of the upcoming queue, in play order.
+    enum Section: Int, Hashable, Sendable, CaseIterable {
+        case userUpNext, context, autoplay
+    }
+
+    /// A position in the upcoming queue.
+    struct Slot: Hashable, Sendable {
+        let section: Section
+        let index: Int
+    }
+
+    func tracks(in section: Section) -> [SCTrack] {
+        switch section {
+        case .userUpNext: return userUpNext
+        case .context: return contextQueue
+        case .autoplay: return autoplayQueue
+        }
+    }
+
+    func track(at slot: Slot) -> SCTrack? {
+        let list = tracks(in: slot.section)
+        return list.indices.contains(slot.index) ? list[slot.index] : nil
+    }
+
+    mutating func move(in section: Section, fromOffsets source: IndexSet, toOffset destination: Int) {
+        switch section {
+        case .userUpNext:
+            moveElements(in: &userUpNext, fromOffsets: source, toOffset: destination)
+        case .context:
+            moveElements(in: &contextQueue, fromOffsets: source, toOffset: destination)
+            // With shuffle off the visible order *is* the context order: keep it when shuffle toggles.
+            if !shuffle { unshuffledContext = contextQueue }
+        case .autoplay:
+            moveElements(in: &autoplayQueue, fromOffsets: source, toOffset: destination)
+        }
+    }
+
+    /// Removes the tracks at `slots` (any sections, any order).
+    mutating func remove(_ slots: Set<Slot>) {
+        _ = take(slots)
+    }
+
+    /// Moves the tracks at `slots` into Queued, keeping their play order: to the front ("Play Next")
+    /// or the end ("Play Later").
+    mutating func moveToUpNext(_ slots: Set<Slot>, atFront: Bool) {
+        let moving = take(slots)
+        if atFront {
+            userUpNext.insert(contentsOf: moving, at: 0)
+        } else {
+            userUpNext.append(contentsOf: moving)
+        }
+    }
+
+    /// Plays the track at `slot` now. Tracks queued ahead of it in the same section are skipped;
+    /// other sections are untouched (Queued tracks still play before the rest of the context).
+    mutating func jump(to slot: Slot) -> SCTrack? {
+        guard let target = track(at: slot) else { return nil }
+        if let prev = current {
+            history.append(prev)
+            if history.count > 200 { history.removeFirst(history.count - 200) }
+        }
+        let skipped = Set((0...slot.index).map { Slot(section: slot.section, index: $0) })
+        _ = take(skipped)
+        current = target
+        return target
+    }
+
+    /// Removes and returns the tracks at `slots` in play order (section order, then index).
+    private mutating func take(_ slots: Set<Slot>) -> [SCTrack] {
+        let ordered = slots.sorted { ($0.section.rawValue, $0.index) < ($1.section.rawValue, $1.index) }
+        let taken = ordered.compactMap { track(at: $0) }
+        for section in Section.allCases {
+            let offsets = IndexSet(slots.filter { $0.section == section }.map(\.index))
+            guard !offsets.isEmpty else { continue }
+            switch section {
+            case .userUpNext:
+                removeUserUpNext(at: offsets)
+            case .context:
+                removeFromContext(at: offsets)
+            case .autoplay:
+                for idx in offsets.sorted(by: >) where autoplayQueue.indices.contains(idx) {
+                    autoplayQueue.remove(at: idx)
+                }
+            }
+        }
+        return taken
     }
 
     private func moveElements(in array: inout [SCTrack], fromOffsets source: IndexSet, toOffset destination: Int) {

@@ -10,6 +10,8 @@ struct SettingsView: View {
 
     @AppStorage("cp.followNowPlaying") private var followNowPlaying = true
     @AppStorage("cp.showToasts") private var showToasts = true
+    @AppStorage(PlaybackPersistence.resumeWindowKey) private var resumeWindow = ResumeWindow.always.rawValue
+    @AppStorage(PlaybackPersistence.shareAcrossUsersKey) private var shareAcrossUsers = false
     @AppStorage("cp.viewMode.likes") private var likesViewMode: String = TrackListDisplayMode.compact.rawValue
     @State private var cacheSizeLabel = "Calculating…"
     @State private var isClearingCache = false
@@ -39,6 +41,31 @@ struct SettingsView: View {
                         )
 
                         Toggle("Follow Now Playing on Track Detail", isOn: $followNowPlaying)
+                    }
+
+                    Section {
+                        Picker("Resume where you left off", selection: $resumeWindow) {
+                            ForEach(ResumeWindow.allCases) { window in
+                                Text(window.label).tag(window.rawValue)
+                            }
+                        }
+                        .onChange(of: resumeWindow) { app.playbackPersistence.saveNow() }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Toggle("Share playback between users on this Mac", isOn: $shareAcrossUsers)
+                                .disabled(resumeWindow == ResumeWindow.never.rawValue)
+                                .onChange(of: shareAcrossUsers) { app.playbackPersistence.saveNow() }
+                            Text("When you switch macOS users, playback pauses here and continues in CloudPlayer on the other account at the same track, position and queue. Turn this on in both accounts. The queue is saved in /Users/Shared, where every user on this Mac can read it.")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } header: {
+                        Text("Session")
+                    } footer: {
+                        Text("Saves the current track, position and Up Next queue, including shuffle and repeat. They're restored paused when CloudPlayer opens, including after an update. Signing out clears them.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
                     }
 
                     Section("Interface") {

@@ -31,7 +31,9 @@ on:
 jobs:
   build:
     name: Test, build & sign
-    runs-on: macos-26
+    # Intel runners come from a separate pool: the arm64 macOS pool is capacity-constrained and jobs
+    # there were being dropped after 15 minutes unacquired. Xcode on Intel still builds the arm64 slice.
+    runs-on: macos-26-intel
     env:
       APP_NAME: CloudPlayer
       CERT_NAME: CloudPlayer Self-Signed

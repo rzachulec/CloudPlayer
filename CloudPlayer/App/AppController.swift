@@ -21,6 +21,7 @@ final class AppController {
     let library: LibraryStore
     let router: AppRouter
     let updater: AppUpdater
+    let playbackPersistence: PlaybackPersistence
 
     private(set) var currentUser: SCUser?
     private(set) var isValidatingSession = false
@@ -82,6 +83,7 @@ final class AppController {
         self.library = LibraryStore(api: client)
         self.router = AppRouter(initial: .likes)
         self.updater = AppUpdater()
+        self.playbackPersistence = PlaybackPersistence(audio: audio)
         self.audio.onTrackStarted = { [weak self] track in
             self?.recordTrackPlayed(track)
         }
@@ -104,6 +106,9 @@ final class AppController {
 
     func start() {
         sessionStore.bootstrap()
+        if sessionStore.state == .signedIn {
+            playbackPersistence.start()
+        }
         let store = sessionStore
         Task {
             await api.setOnClientIDUpdated { newID in
@@ -191,6 +196,7 @@ final class AppController {
     func handleAuthenticated(_ session: SoundCloudSession) {
         lastError = nil
         sessionStore.save(session)
+        playbackPersistence.start()
         Task {
             await api.configure(session: session)
             await validateSession()
@@ -365,6 +371,7 @@ final class AppController {
         currentUser = nil
         lastError = reason
         dismissToast()
+        playbackPersistence.clear()
         sessionStore.signOut()
         Task {
             await api.configure(session: nil)
@@ -373,6 +380,9 @@ final class AppController {
     }
 
     func shutdown() {
+        if sessionStore.state == .signedIn {
+            playbackPersistence.saveNow()
+        }
         audio.shutdown()
     }
 }
