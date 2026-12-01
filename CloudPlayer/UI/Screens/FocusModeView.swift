@@ -169,9 +169,17 @@ private struct FocusTrafficLights: NSViewRepresentable {
     }
 }
 
-private final class TrafficLightGroup: NSView {
+final class TrafficLightGroup: NSView {
     weak var target: NSWindow?
     var onHover: ((Bool) -> Void)?
+    /// When set, buttons call this instead of acting on `target` (e.g. the borderless mini player).
+    var handler: ((NSWindow.ButtonType, NSWindow?) -> Void)?
+    /// When set, the buttons sit here (standard 20pt spacing) instead of tracking `target`'s own buttons.
+    var fixedOrigin: NSPoint?
+    /// Buttons shown greyed out and inactive.
+    var disabledTypes: Set<NSWindow.ButtonType> = [] {
+        didSet { zip(buttons, types).forEach { $0.isEnabled = !disabledTypes.contains($1) } }
+    }
 
     private let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
     private var buttons: [NSButton] = []
@@ -215,7 +223,9 @@ private final class TrafficLightGroup: NSView {
         super.layout()
         for (button, type) in zip(buttons, types) {
             let size = button.frame.size
-            if let target, let real = target.standardWindowButton(type), real.window === target {
+            if let fixedOrigin {
+                button.setFrameOrigin(NSPoint(x: fixedOrigin.x + CGFloat(button.tag) * 20, y: fixedOrigin.y))
+            } else if let target, let real = target.standardWindowButton(type), real.window === target {
                 let inWindow = real.convert(real.bounds, to: nil)
                 button.setFrameOrigin(NSPoint(x: inWindow.minX, y: target.frame.height - inWindow.maxY))
             } else {
@@ -260,6 +270,10 @@ private final class TrafficLightGroup: NSView {
     }
 
     @objc private func pressed(_ sender: NSButton) {
+        if let handler {
+            handler(types[sender.tag], window)
+            return
+        }
         guard let target else { return }
         switch types[sender.tag] {
         case .closeButton: target.performClose(nil)

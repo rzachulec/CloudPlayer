@@ -129,7 +129,8 @@ struct LiquidFilterField: View {
             TextField(prompt, text: $text)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12))
-                .frame(width: width)
+                // Gives way first when a header runs out of room, so titles beside it don't wrap.
+                .frame(minWidth: min(56, width), idealWidth: width, maxWidth: width)
             if !text.isEmpty {
                 Button { text = "" } label: {
                     Image(systemName: "xmark.circle.fill")
