@@ -52,6 +52,59 @@ struct PlaybackQueue: Equatable, Sendable {
         userUpNext.count + contextQueue.count + (autoplayEnabled ? autoplayQueue.count : 0)
     }
 
+    // MARK: - Persistence
+
+    /// Everything needed to rebuild the queue after a relaunch (or on another macOS user's copy).
+    struct Snapshot: Codable, Equatable, Sendable {
+        var history: [SCTrack]
+        var current: SCTrack?
+        var userUpNext: [SCTrack]
+        var contextQueue: [SCTrack]
+        var autoplayQueue: [SCTrack]
+        var contextTitle: String?
+        var shuffle: Bool
+        var repeatMode: PlaybackRepeatMode
+        var unshuffledContext: [SCTrack]
+        var fullContextSnapshot: [SCTrack]
+    }
+
+    /// Long contexts (e.g. thousands of Likes) are capped so the saved file stays small.
+    static let snapshotContextLimit = 1_000
+    static let snapshotHistoryLimit = 50
+
+    var snapshot: Snapshot {
+        let cap = Self.snapshotContextLimit
+        return Snapshot(
+            history: Array(history.suffix(Self.snapshotHistoryLimit)),
+            current: current,
+            userUpNext: Array(userUpNext.prefix(cap)),
+            contextQueue: Array(contextQueue.prefix(cap)),
+            autoplayQueue: Array(autoplayQueue.prefix(cap)),
+            contextTitle: contextTitle,
+            shuffle: shuffle,
+            repeatMode: repeatMode,
+            unshuffledContext: Array(unshuffledContext.prefix(cap)),
+            fullContextSnapshot: Array(fullContextSnapshot.prefix(cap))
+        )
+    }
+
+    /// Rebuilds from a snapshot. `autoplayEnabled` stays a local preference.
+    init(snapshot s: Snapshot, autoplayEnabled: Bool) {
+        history = s.history
+        current = s.current
+        userUpNext = s.userUpNext
+        contextQueue = s.contextQueue
+        autoplayQueue = s.autoplayQueue
+        contextTitle = s.contextTitle
+        shuffle = s.shuffle
+        repeatMode = s.repeatMode
+        unshuffledContext = s.unshuffledContext
+        fullContextSnapshot = s.fullContextSnapshot
+        self.autoplayEnabled = autoplayEnabled
+    }
+
+    init() {}
+
     /// Starts playing `track` within `context` (e.g., clicking row N in Likes or a Playlist).
     mutating func play(track: SCTrack, inContext context: [SCTrack], contextTitle: String? = nil) {
         if let prev = current, prev.id != track.id {
