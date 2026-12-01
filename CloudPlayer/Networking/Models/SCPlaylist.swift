@@ -16,6 +16,8 @@ struct SCPlaylist: Codable, Identifiable, Hashable, Sendable {
     let duration: Int?
     let likesCount: Int?
     let genre: String?
+    /// "public" or "private" (only meaningful for playlists the signed-in user owns).
+    let sharing: String?
     let user: SCUser?
     let tracks: [SCTrackOrStub]?
 
@@ -32,6 +34,7 @@ struct SCPlaylist: Codable, Identifiable, Hashable, Sendable {
         case duration
         case likesCount = "likes_count"
         case genre
+        case sharing
         case user
         case tracks
     }
@@ -49,6 +52,7 @@ struct SCPlaylist: Codable, Identifiable, Hashable, Sendable {
         duration: Int? = nil,
         likesCount: Int? = nil,
         genre: String? = nil,
+        sharing: String? = nil,
         user: SCUser? = nil,
         tracks: [SCTrackOrStub]? = nil
     ) {
@@ -64,6 +68,7 @@ struct SCPlaylist: Codable, Identifiable, Hashable, Sendable {
         self.duration = duration
         self.likesCount = likesCount
         self.genre = genre
+        self.sharing = sharing
         self.user = user
         self.tracks = tracks
     }
@@ -89,6 +94,7 @@ struct SCPlaylist: Codable, Identifiable, Hashable, Sendable {
         self.duration = try c.decodeIfPresent(Int.self, forKey: .duration)
         self.likesCount = try c.decodeIfPresent(Int.self, forKey: .likesCount)
         self.genre = try c.decodeIfPresent(String.self, forKey: .genre)
+        self.sharing = try? c.decodeIfPresent(String.self, forKey: .sharing)
         self.user = try c.decodeIfPresent(SCUser.self, forKey: .user)
         self.tracks = try c.decodeIfPresent([SCTrackOrStub].self, forKey: .tracks)
     }
@@ -116,6 +122,44 @@ struct SCPlaylist: Codable, Identifiable, Hashable, Sendable {
         return user?.avatarURL(size: size)
     }
 
+    var isPrivate: Bool { sharing == "private" }
+
+    /// Every track ID in playlist order, including ID-only stubs.
+    var trackIDs: [Int] { tracks?.map(\.id) ?? [] }
+
+    /// Playlists (not albums or stations) the given user created, so they can edit them.
+    func isEditable(by userID: Int?) -> Bool {
+        guard let userID, id != nil, isAlbum != true else { return false }
+        return user?.id == userID
+    }
+
+    /// Copy with new metadata and/or tracks (used for optimistic edits).
+    func with(
+        title: String? = nil,
+        description: String?? = nil,
+        sharing: String? = nil,
+        tracks: [SCTrackOrStub]? = nil,
+        trackCount: Int? = nil
+    ) -> SCPlaylist {
+        SCPlaylist(
+            id: id,
+            urn: urn,
+            title: title ?? self.title,
+            permalinkURL: permalinkURL,
+            artworkURL: artworkURL,
+            calculatedArtworkURL: calculatedArtworkURL,
+            description: description ?? self.description,
+            isAlbum: isAlbum,
+            trackCount: trackCount ?? tracks?.count ?? self.trackCount,
+            duration: duration,
+            likesCount: likesCount,
+            genre: genre,
+            sharing: sharing ?? self.sharing,
+            user: user,
+            tracks: tracks ?? self.tracks
+        )
+    }
+
     var hydratedTracks: [SCTrack] {
         tracks?.compactMap(\.fullTrack) ?? []
     }
@@ -138,6 +182,7 @@ struct SCPlaylist: Codable, Identifiable, Hashable, Sendable {
             duration: duration ?? detailed.duration,
             likesCount: likesCount ?? detailed.likesCount,
             genre: genre ?? detailed.genre,
+            sharing: sharing ?? detailed.sharing,
             user: user ?? detailed.user,
             tracks: (tracks?.isEmpty == false) ? tracks : detailed.tracks
         )

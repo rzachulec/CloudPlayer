@@ -56,7 +56,9 @@ struct LibraryCollectionsView: View {
 
     private var displayedItems: [SCPlaylist] {
         let uid = app.currentUser?.id
-        var result = items
+        var result = app.playlists.applyEdits(to: items, includeCreated: kind == .playlists)
+        let unliked = app.library.unlikedCollectionIDs
+        if !unliked.isEmpty { result.removeAll { unliked.contains($0.stableID) } }
 
         if kind == .playlists, let uid {
             switch ownershipFilter {
@@ -146,49 +148,10 @@ struct LibraryCollectionsView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(kind.title).font(.system(size: 24, weight: .bold))
-                    Text(items.isEmpty ? kind.subtitle : "\(displayedItems.count) \(kind.title.lowercased())")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer(minLength: 10)
-
-                // Instant filter
-                LiquidFilterField(text: $filterText)
-
-                // Sort menu
-                Menu {
-                    ForEach(CollectionSort.allCases) { option in
-                        Button {
-                            sortOrder = option
-                        } label: {
-                            if sortOrder == option {
-                                Label(option.rawValue, systemImage: "checkmark")
-                            } else {
-                                Text(option.rawValue)
-                            }
-                        }
-                    }
-                } label: {
-                    Label(sortOrder.rawValue, systemImage: "arrow.up.arrow.down")
-                }
-                .menuStyle(.button)
-                .liquidGlassButton()
-                .fixedSize()
-
-                // Tiles / List toggle
-                LiquidIconPicker(
-                    options: CollectionDisplayMode.allCases,
-                    selection: Binding(
-                        get: { viewMode },
-                        set: { viewModeRaw = $0.rawValue }
-                    ),
-                    symbol: \.symbol,
-                    label: \.label
-                )
+            // Full labels when they fit; otherwise New / Sort drop to icons (like the Likes header).
+            ViewThatFits(in: .horizontal) {
+                headerRow(compact: false)
+                headerRow(compact: true)
             }
 
             if kind == .playlists {
@@ -199,6 +162,69 @@ struct LibraryCollectionsView: View {
                     compact: true
                 )
             }
+        }
+    }
+
+    private func headerRow(compact: Bool) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(kind.title).font(.system(size: 24, weight: .bold))
+                Text(items.isEmpty ? kind.subtitle : "\(displayedItems.count) \(kind.title.lowercased())")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            // Never wrap the title letter by letter; the filter field shrinks instead.
+            .fixedSize()
+
+            Spacer(minLength: 10)
+
+            if kind == .playlists {
+                Button {
+                    app.playlistEditor = .create(tracks: [])
+                } label: {
+                    Label("New", systemImage: "plus")
+                        .iconOnly(compact)
+                }
+                .liquidGlassButton()
+                .fixedSize()
+                .help("New Playlist")
+            }
+
+            // Instant filter
+            LiquidFilterField(text: $filterText)
+
+            // Sort menu
+            Menu {
+                ForEach(CollectionSort.allCases) { option in
+                    Button {
+                        sortOrder = option
+                    } label: {
+                        if sortOrder == option {
+                            Label(option.rawValue, systemImage: "checkmark")
+                        } else {
+                            Text(option.rawValue)
+                        }
+                    }
+                }
+            } label: {
+                Label(sortOrder.rawValue, systemImage: "arrow.up.arrow.down")
+                    .iconOnly(compact)
+            }
+            .menuStyle(.button)
+            .liquidGlassButton()
+            .fixedSize()
+            .help("Sort: \(sortOrder.rawValue)")
+
+            // Tiles / List toggle
+            LiquidIconPicker(
+                options: CollectionDisplayMode.allCases,
+                selection: Binding(
+                    get: { viewMode },
+                    set: { viewModeRaw = $0.rawValue }
+                ),
+                symbol: \.symbol,
+                label: \.label
+            )
         }
     }
 
@@ -384,6 +410,13 @@ private struct CollectionListRow: View {
         .onTapGesture {
             app.router.navigate(to: .playlist(playlist))
         }
+        .contextMenu {
+            Button("Play", systemImage: "play.fill", action: playNow)
+            Button("Open", systemImage: "music.note.list") {
+                app.router.navigate(to: .playlist(playlist))
+            }
+            PlaylistLikeMenuItems(playlist: playlist, app: app)
+        }
     }
 
     private func playNow() {
@@ -438,7 +471,7 @@ struct StationsView: View {
                         .frame(maxWidth: .infinity, minHeight: 240)
                 } else {
                     LazyVGrid(columns: gridColumns, spacing: 20) {
-                        ForEach(stations, id: \.stableID) { station in
+                        ForEach(stations.filter { !app.library.unlikedCollectionIDs.contains($0.stableID) }, id: \.stableID) { station in
                             PlaylistCard(playlist: station, app: app)
                         }
                     }

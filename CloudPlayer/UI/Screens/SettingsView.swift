@@ -55,7 +55,7 @@ struct SettingsView: View {
                             Toggle("Share playback between users on this Mac", isOn: $shareAcrossUsers)
                                 .disabled(resumeWindow == ResumeWindow.never.rawValue)
                                 .onChange(of: shareAcrossUsers) { app.playbackPersistence.saveNow() }
-                            Text("When you switch macOS users, playback pauses here and continues in CloudPlayer on the other account at the same track, position and queue. Turn this on in both accounts. The queue is saved in /Users/Shared, where every user on this Mac can read it.")
+                            Text("When you switch macOS users, playback pauses here and continues in CloudPlayer on the other account at the same track, position and queue. Turn this on in both accounts. The queue is saved in /Users/Shared, where every user on this Mac can read it.\n\nIn each account, macOS may ask once for the login keychain password so CloudPlayer can read your saved SoundCloud sign-in. Choose Always Allow and it won't ask again.")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)

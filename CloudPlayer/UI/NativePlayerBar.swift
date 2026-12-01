@@ -185,6 +185,7 @@ private struct NowPlayingContextMenu: View {
             Button(liked ? "Unlike" : "Like", systemImage: liked ? "heart.slash" : "heart") {
                 app.toggleLike(track)
             }
+            AddToPlaylistMenu(tracks: [track], app: app)
             Divider()
             Button(audio.queueVisible ? "Hide Up Next" : "Show Up Next", systemImage: "list.bullet") {
                 audio.queueVisible.toggle()

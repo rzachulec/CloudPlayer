@@ -219,6 +219,7 @@ struct PlaylistCard: View {
             Button("Open", systemImage: "music.note.list") {
                 app.router.navigate(to: .playlist(playlist))
             }
+            PlaylistLikeMenuItems(playlist: playlist, app: app)
             if let url = playlist.permalinkURL {
                 Divider()
                 ContextShareSubmenu(url: url) {

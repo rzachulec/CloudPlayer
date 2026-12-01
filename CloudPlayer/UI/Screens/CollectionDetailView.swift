@@ -8,6 +8,8 @@ struct CollectionDetailView: View {
     @Bindable var app: AppController
 
     @State private var tracks: [SCTrack] = []
+    /// Which playlist `tracks` belongs to (the view is reused when navigating between playlists).
+    @State private var tracksOwnerID: String?
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var descriptionExpanded = false
@@ -24,11 +26,22 @@ struct CollectionDetailView: View {
         )
     }
 
+    /// The route's playlist with this session's edits (title, privacy, tracks) applied.
+    private var shown: SCPlaylist { app.playlists.current(playlist) }
+
+    private var isEditable: Bool { shown.isEditable(by: app.currentUser?.id) }
+
+    /// Someone else's playlist / album, or a station: can be liked into the library.
+    private var isLikeable: Bool {
+        guard let me = app.currentUser?.id else { return false }
+        return shown.user?.id != me
+    }
+
     private var totalDurationSeconds: Double {
         if !tracks.isEmpty {
             return tracks.reduce(0) { $0 + $1.durationSeconds }
         }
-        return Double(playlist.duration ?? 0) / 1000.0
+        return Double(shown.duration ?? 0) / 1000.0
     }
 
     var body: some View {
@@ -42,7 +55,7 @@ struct CollectionDetailView: View {
             .padding(.bottom, 96)
         }
         .background(Color(nsColor: .textBackgroundColor))
-        .task(id: playlist.stableID) {
+        .task(id: "\(playlist.stableID)|\(app.playlists.trackRevision(of: playlist))") {
             await loadTracks()
         }
     }
@@ -54,6 +67,12 @@ struct CollectionDetailView: View {
 
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
+                    if shown.isPrivate {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.bannerInk.opacity(0.9))
+                            .help("Private")
+                    }
                     Text(playlist.isAlbum == true ? "ALBUM" : "PLAYLIST")
                         .font(.system(size: 10.5, weight: .bold))
                         .foregroundStyle(.bannerInk.opacity(0.9))
@@ -71,7 +90,7 @@ struct CollectionDetailView: View {
                     }
                 }
 
-                Text(playlist.title)
+                Text(shown.title)
                     .font(.system(size: 27, weight: .bold))
                     .foregroundStyle(.bannerInk)
                     .lineLimit(2)
@@ -84,12 +103,14 @@ struct CollectionDetailView: View {
                             Text(user.displayName)
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(.bannerInk.opacity(0.92))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                         }
                         .buttonStyle(.plain)
                         Text("·").foregroundStyle(.bannerInk.opacity(0.5))
                     }
 
-                    let count = tracks.isEmpty ? (playlist.trackCount ?? 0) : tracks.count
+                    let count = tracks.isEmpty ? (shown.trackCount ?? 0) : tracks.count
                     if count > 0 {
                         Text("\(count) tracks")
                     }
@@ -100,7 +121,7 @@ struct CollectionDetailView: View {
                 .font(.system(size: 12.5))
                 .foregroundStyle(.bannerInk.opacity(0.76))
 
-                if let desc = playlist.description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
+                if let desc = shown.description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
                     Text(desc)
                         .font(.system(size: 12))
                         .foregroundStyle(.bannerInk.opacity(0.75))
@@ -110,41 +131,11 @@ struct CollectionDetailView: View {
                         }
                 }
 
-                HStack(spacing: 10) {
-                    Button {
-                        if let first = tracks.first {
-                            app.audio.play(track: first, inContext: tracks, contextTitle: playlist.title)
-                        }
-                    } label: {
-                        Label("Play", systemImage: "play.fill")
-                    }
-                    .liquidGlassButton(prominent: true)
-                    .controlSize(.large)
-                    .disabled(tracks.isEmpty)
-
-                    Button {
-                        app.audio.playShuffled(tracks: tracks, contextTitle: playlist.title)
-                    } label: {
-                        Label("Shuffle", systemImage: "shuffle")
-                    }
-                    .liquidGlassButton()
-                    .controlSize(.large)
-                    .tint(.bannerInk)
-                    .disabled(tracks.isEmpty)
-
-                    if let url = playlist.permalinkURL {
-                        NativeShareButton(url: url)
-                            .liquidGlassButton()
-                            .controlSize(.large)
-                            .tint(.bannerInk)
-                    }
-
-                    LiquidIconPicker(
-                        options: [.compact, .waveform],
-                        selection: viewMode,
-                        symbol: \.symbol,
-                        label: \.label
-                    )
+                // Play / Shuffle drop to icons when the row doesn't fit (like the Likes header).
+                // The window's minimum width keeps the icon row on one line.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { playButtons(compact: false); moreButtons(compact: false) }
+                    HStack(spacing: 10) { playButtons(compact: true); moreButtons(compact: true) }
                 }
                 .padding(.top, 4)
             }
@@ -171,6 +162,77 @@ struct CollectionDetailView: View {
     }
 
     @ViewBuilder
+    private func playButtons(compact: Bool) -> some View {
+        Button {
+            if let first = tracks.first {
+                app.audio.play(track: first, inContext: tracks, contextTitle: shown.title)
+            }
+        } label: {
+            Label("Play", systemImage: "play.fill")
+                .iconOnly(compact)
+        }
+        .liquidGlassButton(prominent: true)
+        .help("Play")
+        .controlSize(.large)
+        .disabled(tracks.isEmpty)
+
+        Button {
+            app.audio.playShuffled(tracks: tracks, contextTitle: shown.title)
+        } label: {
+            Label("Shuffle", systemImage: "shuffle")
+                .iconOnly(compact)
+        }
+        .liquidGlassButton()
+        .help("Shuffle")
+        .controlSize(.large)
+        .disabled(tracks.isEmpty)
+    }
+
+    @ViewBuilder
+    private func moreButtons(compact: Bool) -> some View {
+        if isLikeable {
+            let liked = app.library.isLiked(shown)
+            Button {
+                app.toggleLike(shown)
+            } label: {
+                Label(liked ? "Liked" : "Like", systemImage: liked ? "heart.fill" : "heart")
+                    .iconOnly(compact)
+            }
+            .liquidGlassButton()
+            .controlSize(.large)
+            .help(liked ? "Remove from Library" : "Save to Library")
+        }
+
+        if isEditable {
+            Button {
+                app.playlistEditor = .edit(shown)
+            } label: {
+                Image(systemName: "pencil")
+            }
+            .liquidGlassButton()
+            .controlSize(.large)
+            .help("Edit Playlist")
+        }
+
+        AddToPlaylistButton(tracks: tracks, app: app, title: "Add All to Playlist", label: compact ? nil : "Add")
+            .liquidGlassButton()
+            .controlSize(.large)
+
+        if let url = shown.permalinkURL {
+            NativeShareButton(url: url, iconOnly: compact)
+                .liquidGlassButton()
+                .controlSize(.large)
+        }
+
+        LiquidIconPicker(
+            options: [.compact, .waveform],
+            selection: viewMode,
+            symbol: \.symbol,
+            label: \.label
+        )
+    }
+
+    @ViewBuilder
     private var trackList: some View {
         if isLoading && tracks.isEmpty {
             LazyVStack(spacing: 4) {
@@ -182,6 +244,11 @@ struct CollectionDetailView: View {
                 Button("Retry") { Task { await loadTracks() } }.liquidGlassButton(prominent: true)
             }
             .frame(maxWidth: .infinity, minHeight: 200)
+        } else if tracks.isEmpty && isEditable {
+            Text("This playlist is empty. Right-click any track and choose Add to Playlist.")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: 160)
         } else {
             LazyVStack(spacing: 2) {
                 ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
@@ -196,11 +263,12 @@ struct CollectionDetailView: View {
                             app: app,
                             mode: viewMode.wrappedValue,
                             onPlay: {
-                                app.audio.play(track: track, inContext: tracks, contextTitle: playlist.title)
+                                app.audio.play(track: track, inContext: tracks, contextTitle: shown.title)
                             },
                             onArtistTap: { user in
                                 app.router.navigate(to: .user(user))
-                            }
+                            },
+                            onRemoveFromPlaylist: isEditable ? { remove(track, at: index) } : nil
                         )
                     }
                 }
@@ -208,9 +276,27 @@ struct CollectionDetailView: View {
         }
     }
 
+    /// Drops the row at once; the store re-reads the playlist, saves it, and bumps its revision
+    /// (which reloads this list). If saving fails, reload to put the row back.
+    private func remove(_ track: SCTrack, at index: Int) {
+        if tracks.indices.contains(index), tracks[index].id == track.id {
+            tracks.remove(at: index)
+        }
+        app.playlists.remove(track, from: shown) { removed in
+            if !removed { Task { await loadTracks() } }
+        }
+    }
+
     private func loadTracks() async {
+        let playlist = shown
+        if tracksOwnerID != playlist.stableID {
+            tracks = []
+            tracksOwnerID = playlist.stableID
+        }
         let initial = playlist.hydratedTracks
-        if !initial.isEmpty {
+        // After an edit the playlist may hold only a few full tracks plus ID stubs: keep showing the
+        // current list until the full one resolves rather than flashing a partial one.
+        if !initial.isEmpty, tracks.isEmpty || playlist.missingTrackIDs.isEmpty {
             tracks = initial
         }
         guard playlist.missingTrackIDs.isEmpty == false || initial.isEmpty else { return }

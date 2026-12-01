@@ -190,6 +190,11 @@ struct TrackDetailView: View {
                         .controlSize(isCompact ? .regular : .large)
                         .tint(isLiked ? .accentColor : .bannerInk)
 
+                        AddToPlaylistButton(tracks: [track], app: app)
+                            .liquidGlassButton()
+                            .controlSize(isCompact ? .regular : .large)
+                            .tint(.bannerInk)
+
                         if let url = track.permalinkURL {
                             NativeShareButton(url: url)
                                 .liquidGlassButton()

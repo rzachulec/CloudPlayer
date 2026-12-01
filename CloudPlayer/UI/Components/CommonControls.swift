@@ -252,12 +252,13 @@ func presentSharePickerAtCursor(url: URL) {
     picker.show(relativeTo: rect, of: contentView, preferredEdge: .minY)
 }
 
+/// Holds the NSView behind a SwiftUI button so AppKit pop-ups (share picker, menus) can anchor to it.
 @MainActor
-private final class ShareAnchorBox {
+final class ShareAnchorBox {
     weak var view: NSView?
 }
 
-private struct ShareAnchorView: NSViewRepresentable {
+struct ShareAnchorView: NSViewRepresentable {
     let box: ShareAnchorBox
     func makeNSView(context: Context) -> NSView {
         let v = NSView()
@@ -306,6 +307,8 @@ struct ContextShareSubmenu: View {
 struct NativeShareButton: View {
     let url: URL
     var title: String = "Share"
+    /// Icon only (with the title as a tooltip), for rows of icon buttons.
+    var iconOnly = false
 
     @State private var anchor = ShareAnchorBox()
 
@@ -318,7 +321,9 @@ struct NativeShareButton: View {
             }
         } label: {
             Label(title, systemImage: "square.and.arrow.up")
+                .iconOnly(iconOnly)
         }
+        .help(title)
         .background(ShareAnchorView(box: anchor))
     }
 }
@@ -589,5 +594,13 @@ struct ToolbarSearchField: NSViewRepresentable {
         }
 
         deinit { token.map(NotificationCenter.default.removeObserver) }
+    }
+}
+
+extension Label where Title == Text, Icon == Image {
+    /// Drops the text when a header row falls back to its compact layout (see `ViewThatFits` uses).
+    @ViewBuilder
+    func iconOnly(_ active: Bool) -> some View {
+        if active { labelStyle(.iconOnly) } else { self }
     }
 }

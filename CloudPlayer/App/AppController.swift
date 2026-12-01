@@ -4,6 +4,19 @@ import Nuke
 import Observation
 import OSLog
 
+/// What the playlist editor sheet is for: a new playlist (optionally seeded with tracks) or editing one.
+enum PlaylistEditorRequest: Identifiable {
+    case create(tracks: [SCTrack])
+    case edit(SCPlaylist)
+
+    var id: String {
+        switch self {
+        case .create(let tracks): "create:\(tracks.map(\.id))"
+        case .edit(let playlist): "edit:\(playlist.stableID)"
+        }
+    }
+}
+
 struct NativeToast: Identifiable, Equatable, Sendable {
     let id = UUID()
     let text: String
@@ -19,6 +32,7 @@ final class AppController {
     let cache: APICache
     let audio: AudioEngine
     let library: LibraryStore
+    let playlists: PlaylistStore
     let router: AppRouter
     let updater: AppUpdater
     let playbackPersistence: PlaybackPersistence
@@ -29,6 +43,8 @@ final class AppController {
     private(set) var toast: NativeToast?
     @ObservationIgnored private let toastTimer = ToastTimer()
     private(set) var sessionHistory: [SCTrack] = []
+    /// Set to show the New / Edit Playlist sheet (presented by the root view).
+    var playlistEditor: PlaylistEditorRequest?
     var focusTrack: SCTrack?
     var isFocusVisible = false
     var focusZoomAnimation = false
@@ -81,6 +97,7 @@ final class AppController {
         self.cache = cache ?? APICache()
         self.audio = AudioEngine(api: client)
         self.library = LibraryStore(api: client)
+        self.playlists = PlaylistStore(api: client)
         self.router = AppRouter(initial: .likes)
         self.updater = AppUpdater()
         self.playbackPersistence = PlaybackPersistence(audio: audio)
@@ -89,6 +106,9 @@ final class AppController {
         }
         self.library.onMutationFailed = { [weak self] message in
             self?.showToast(message)
+        }
+        self.playlists.onToast = { [weak self] message, artworkURL in
+            self?.showToast(message, artworkURL: artworkURL)
         }
     }
 
@@ -215,6 +235,8 @@ final class AppController {
             sessionStore.updateUser(user)
             scheduleTokenRefresh()
             loadFollowedUsers(userID: user.id)
+            playlists.reload(userID: user.id)
+            loadLikedCollections()
             logger.info("Authenticated as \(user.username, privacy: .public) (id: \(user.id))")
         } catch let err as SoundCloudAPIError where err == .unauthenticated {
             logger.warning("Stored SoundCloud session rejected (401); signing out")
@@ -239,6 +261,29 @@ final class AppController {
                 self.logger.notice("Couldn't load followed users: \(error.localizedDescription, privacy: .public)")
             }
         }
+    }
+
+    /// Seeds which playlists / albums / stations are liked, for their Like buttons.
+    private func loadLikedCollections() {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let ids = try await self.api.fetchLikedCollectionIDs()
+                guard self.sessionStore.state == .signedIn else { return }
+                self.library.registerLikedCollectionIDs(ids)
+            } catch {
+                self.logger.notice("Couldn't load liked playlists: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    func toggleLike(_ playlist: SCPlaylist) {
+        let willLike = !library.isLiked(playlist)
+        library.toggleLike(playlist: playlist, userID: currentUser?.id ?? sessionStore.session?.userID)
+        showToast(
+            willLike ? "Saved “\(playlist.title)” to your library" : "Removed “\(playlist.title)” from your library",
+            artworkURL: playlist.resolvedArtworkURL(size: .small)
+        )
     }
 
     func toggleLike(_ track: SCTrack) {
@@ -361,6 +406,8 @@ final class AppController {
         tokenRefreshLoop = nil
         audio.shutdown()
         library.reset()
+        playlists.reset()
+        playlistEditor = nil
         FollowWebBridge.forgetDeviceCookie()
         router.reset(to: .likes)
         trackCommentsCache.removeAll()

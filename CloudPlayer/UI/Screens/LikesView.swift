@@ -364,10 +364,3 @@ struct LikesView: View {
         }
     }
 }
-
-private extension Label where Title == Text, Icon == Image {
-    @ViewBuilder
-    func iconOnly(_ active: Bool) -> some View {
-        if active { labelStyle(.iconOnly) } else { self }
-    }
-}
