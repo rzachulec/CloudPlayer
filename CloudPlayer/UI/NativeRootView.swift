@@ -66,7 +66,11 @@ private struct NativeMainShell: View {
                                 .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                         if let toast = app.toast {
-                            NativeToastView(toast: toast) { app.toast = nil }
+                            NativeToastView(
+                                toast: toast,
+                                dismiss: app.dismissToast,
+                                setHeld: app.setToastHeld
+                            )
                                 .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                     }
@@ -326,6 +330,9 @@ private struct SidebarProfileFooter: View {
 private struct NativeToastView: View {
     let toast: NativeToast
     let dismiss: () -> Void
+    let setHeld: (Bool) -> Void
+    @State private var isHovered = false
+    @State private var isMenuOpen = false
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
@@ -336,9 +343,11 @@ private struct NativeToastView: View {
                     .font(.system(size: 18))
                     .foregroundStyle(.tint)
             }
+            // Untruncated text is unaffected, so expanding unconditionally on hover is safe.
             Text(toast.text)
                 .font(.system(size: 12))
-                .lineLimit(3)
+                .lineLimit(isHovered ? nil : 3)
+                .fixedSize(horizontal: false, vertical: isHovered)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 12)
@@ -346,6 +355,31 @@ private struct NativeToastView: View {
         .modifier(NativeToastGlass())
         .contentShape(Rectangle())
         .onTapGesture(perform: dismiss)
+        .copyMessageMenu(toast.text)
+        .onHover { isHovered = $0 }
+        .animation(.easeOut(duration: 0.18), value: isHovered)
+        // Keep the toast up while its context menu is open, even if the pointer
+        // moves onto the menu. Only menus opened while hovering count.
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+            if isHovered { isMenuOpen = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
+            isMenuOpen = false
+        }
+        .onChange(of: isHovered || isMenuOpen) { _, held in setHeld(held) }
+        .onDisappear { setHeld(false) }
+    }
+}
+
+private extension View {
+    /// Right-click menu with "Copy Message", which puts `text` on the clipboard.
+    func copyMessageMenu(_ text: String) -> some View {
+        contextMenu {
+            Button("Copy Message", systemImage: "doc.on.doc") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+        }
     }
 }
 
@@ -396,6 +430,7 @@ private struct UpdateToastView: View {
                     .foregroundStyle(.red)
                     .lineLimit(5)
                     .fixedSize(horizontal: false, vertical: true)
+                    .copyMessageMenu(message)
                 actions(primary: "Try Again")
             default:
                 actions(primary: "Update & Relaunch")
