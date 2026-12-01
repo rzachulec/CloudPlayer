@@ -58,6 +58,7 @@ jobs:
       channel: nightly
       run_tests: ${{ needs.check.outputs.tested != 'true' }}
       build_app: ${{ github.event_name != 'pull_request' }}
+    secrets: inherit
 
   nightly:
     name: Publish nightly stage release
