@@ -4,7 +4,7 @@ import OSLog
 import SwiftUI
 import WebKit
 
-/// The ONLY file in the native rewrite that touches WebKit.
+/// One of two files that touch WebKit (the other is `FollowWebBridge.swift`).
 ///
 /// Instantiated solely when the user is signed out so SoundCloud's DataDome-protected login
 /// and OAuth providers (Google, Apple, Facebook) work reliably. The moment `oauth_token` is

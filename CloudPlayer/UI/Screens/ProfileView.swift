@@ -153,11 +153,15 @@ struct ProfileView: View {
                     if !isSelf {
                         Button {
                             let willFollow = !isFollowing
-                            app.library.toggleFollow(userID: user.id)
-                            app.showToast(
-                                willFollow ? "Following \(user.displayName)" : "Unfollowed \(user.displayName)",
-                                artworkURL: user.avatarURL(size: .small)
-                            )
+                            // Toast the outcome, not the intent: the button flips now, but the toast
+                            // only appears once the mutation (or its web-bridge retry) has settled.
+                            app.library.toggleFollow(userID: user.id, profileURL: user.permalinkURL) { succeeded in
+                                guard succeeded else { return } // failure is toasted by LibraryStore
+                                app.showToast(
+                                    willFollow ? "Following \(user.displayName)" : "Unfollowed \(user.displayName)",
+                                    artworkURL: user.avatarURL(size: .small)
+                                )
+                            }
                         } label: {
                             Label(
                                 isFollowing ? "Following" : "Follow",
