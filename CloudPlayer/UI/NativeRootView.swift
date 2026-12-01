@@ -46,20 +46,21 @@ private struct NativeMainShell: View {
         ZStack {
             NavigationSplitView(columnVisibility: $columns) {
             VStack(spacing: 0) {
-                ZStack(alignment: .bottom) {
-                    List(selection: sidebarBinding) {
-                        Section {
-                            Label(NativeSidebarItem.home.title, systemImage: NativeSidebarItem.home.symbol)
-                                .tag(NativeSidebarItem.home)
-                        }
-                        Section("Library") {
-                            ForEach(NativeSidebarItem.library) { item in
-                                Label(item.title, systemImage: item.symbol).tag(item)
-                            }
+                List(selection: sidebarBinding) {
+                    Section {
+                        Label(NativeSidebarItem.home.title, systemImage: NativeSidebarItem.home.symbol)
+                            .tag(NativeSidebarItem.home)
+                    }
+                    Section("Library") {
+                        ForEach(NativeSidebarItem.library) { item in
+                            Label(item.title, systemImage: item.symbol).tag(item)
                         }
                     }
-                    .listStyle(.sidebar)
-
+                }
+                .listStyle(.sidebar)
+                // An overlay never feeds its size back into the window: as a ZStack sibling, a toast
+                // growing on hover raised the sidebar's minimum height and pushed the window off screen.
+                .overlay(alignment: .bottom) {
                     VStack(spacing: 8) {
                         if let update = app.updater.toastUpdate {
                             UpdateToastView(updater: app.updater, update: update)
@@ -75,7 +76,6 @@ private struct NativeMainShell: View {
                         }
                     }
                     .padding(10)
-                    .zIndex(10)
                 }
                 .animation(.spring(duration: 0.32), value: app.toast)
                 .animation(.spring(duration: 0.32), value: app.updater.toastUpdate)
@@ -343,11 +343,11 @@ private struct NativeToastView: View {
                     .font(.system(size: 18))
                     .foregroundStyle(.tint)
             }
-            // Untruncated text is unaffected, so expanding unconditionally on hover is safe.
+            // Untruncated text is unaffected, so expanding unconditionally on hover is safe. The toast is
+            // bottom-aligned in a sidebar overlay, so the extra lines grow it upward within the sidebar.
             Text(toast.text)
                 .font(.system(size: 12))
                 .lineLimit(isHovered ? nil : 3)
-                .fixedSize(horizontal: false, vertical: isHovered)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 12)
