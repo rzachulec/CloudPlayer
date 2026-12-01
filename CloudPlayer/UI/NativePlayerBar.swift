@@ -287,6 +287,16 @@ struct NowPlayingInfo: View {
 
     private var transport: some View {
         HStack(spacing: 18) {
+            // Shuffle / repeat sit back further than in the pill (on 0.6, off 0.3 vs 1 / 0.5)
+            // so previous / play / next stay the focus.
+            IconButton(
+                symbol: "shuffle",
+                size: 10,
+                active: audio.queue.shuffle,
+                help: "Shuffle"
+            ) { audio.toggleShuffle() }
+                .opacity(audio.queue.shuffle ? 0.6 : 0.3)
+
             IconButton(symbol: "backward.fill", size: 12, help: "Previous") { audio.previous() }
             ZStack {
                 IconButton(
@@ -300,6 +310,14 @@ struct NowPlayingInfo: View {
                 }
             }
             IconButton(symbol: "forward.fill", size: 12, help: "Next") { audio.next() }
+
+            IconButton(
+                symbol: audio.queue.repeatMode == .one ? "repeat.1" : "repeat",
+                size: 10,
+                active: audio.queue.repeatMode != .none,
+                help: "Repeat: \(audio.queue.repeatMode.rawValue)"
+            ) { audio.cycleRepeat() }
+                .opacity(audio.queue.repeatMode != .none ? 0.6 : 0.3)
         }
         .frame(maxWidth: .infinity)
         .disabled(!audio.hasTrack)

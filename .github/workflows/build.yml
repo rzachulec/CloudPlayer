@@ -14,12 +14,50 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Pull requests: unit tests only (they compile the app; nothing consumes a Release build there).
+# Merges to main: the Release build for the nightly, skipping the tests when the merged PR head
+# already passed them, so a merge is a single build instead of tests + build back to back.
+
 jobs:
+  check:
+    name: Check for tested PR head
+    runs-on: ubuntu-latest
+    outputs:
+      tested: ${{ steps.check.outputs.tested }}
+    steps:
+      - name: Look up a passing pull request run for the merged head
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != "push" ]; then
+            echo "tested=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # A "Merge pull request" commit's second parent is the PR head that CI tested.
+          PR_HEAD=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq '.parents[1].sha // empty')
+          COUNT=0
+          if [ -n "$PR_HEAD" ]; then
+            COUNT=$(gh api "repos/$GH_REPO/actions/workflows/build.yml/runs?head_sha=$PR_HEAD&event=pull_request&status=success" \
+              --jq '.total_count' 2>/dev/null || echo 0)
+          fi
+          if [ "${COUNT:-0}" -gt 0 ]; then
+            echo "PR head $PR_HEAD already passed the tests; building only."
+            echo "tested=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No passing PR run for this commit; tests will run."
+            echo "tested=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Build & verify
+    needs: check
     uses: ./.github/workflows/_build.yml
     with:
       channel: nightly
+      run_tests: ${{ needs.check.outputs.tested != 'true' }}
+      build_app: ${{ github.event_name != 'pull_request' }}
 
   nightly:
     name: Publish nightly stage release

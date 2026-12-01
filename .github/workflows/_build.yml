@@ -27,6 +27,11 @@ on:
         required: false
         type: boolean
         default: true
+      build_app:
+        description: Build, sign and upload the universal Release app (pull requests only need the tests).
+        required: false
+        type: boolean
+        default: true
 
 jobs:
   build:
@@ -77,6 +82,7 @@ jobs:
             test
 
       - name: Build universal Release app
+        if: inputs.build_app
         env:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
@@ -103,6 +109,7 @@ jobs:
           echo "APP=$APP" >> "$GITHUB_ENV"
 
       - name: Embed update metadata
+        if: inputs.build_app
         env:
           CHANNEL: ${{ inputs.channel }}
           TAG: ${{ inputs.tag }}
@@ -115,6 +122,7 @@ jobs:
           plutil -p "$PLIST" | grep -E 'CP|CFBundle(Short)?Version'
 
       - name: Split into per-arch apps
+        if: inputs.build_app
         run: |
           mkdir -p dist/apple-silicon dist/intel
           ditto --arch arm64 "$APP" "dist/apple-silicon/$APP_NAME.app"
@@ -123,6 +131,7 @@ jobs:
           test "$(lipo -archs "dist/intel/$APP_NAME.app/Contents/MacOS/$APP_NAME")" = x86_64
 
       - name: Create self-signed certificate
+        if: inputs.build_app
         run: |
           WORK="$RUNNER_TEMP/sign"; mkdir -p "$WORK"; cd "$WORK"
           cat > cert.cnf <<CNF
@@ -160,6 +169,7 @@ jobs:
           echo "SIGN_HASH=$HASH" >> "$GITHUB_ENV"
 
       - name: Sign, verify and package
+        if: inputs.build_app
         run: |
           for label in apple-silicon intel; do
             A="dist/$label/$APP_NAME.app"
@@ -172,11 +182,12 @@ jobs:
           ls -l dist/*.zip
 
       - uses: actions/upload-artifact@v4
+        if: inputs.build_app
         with:
           name: ${{ env.APP_NAME }}-macos
           path: dist/*.zip
           if-no-files-found: error
 
       - name: Clean up keychain
-        if: always()
+        if: always() && inputs.build_app
         run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
