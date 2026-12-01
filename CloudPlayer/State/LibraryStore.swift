@@ -69,6 +69,16 @@ final class LibraryStore {
 
     /// Toggles follow state optimistically. `completion` reports the true outcome once the mutation
     /// settles (true = confirmed, false = rolled back) so the UI can toast the result, not the intent.
+    /// When api-v2 last rejected a follow for lack of a web signature. Within `apiFollowRetryInterval`
+    /// we go straight to `FollowWebBridge` instead of paying ~0.6 s for a 403 (plus a client_id refresh).
+    private static let apiFollowRejectedKey = "cp.followBridge.apiRejectedAt"
+    private static let apiFollowRetryInterval: TimeInterval = 7 * 86_400
+
+    private static var skipAPIFollow: Bool {
+        guard let at = UserDefaults.standard.object(forKey: apiFollowRejectedKey) as? Date else { return false }
+        return Date().timeIntervalSince(at) < apiFollowRetryInterval
+    }
+
     func toggleFollow(userID: Int, profileURL: URL? = nil, completion: ((Bool) -> Void)? = nil) {
         let wasFollowing = followedUserIDs.contains(userID)
         setFollowing(userID, !wasFollowing)
@@ -77,6 +87,9 @@ final class LibraryStore {
             guard let self else { return }
             do {
                 do {
+                    if Self.skipAPIFollow, profileURL != nil {
+                        throw SoundCloudAPIError.httpStatus(403, "skipped: api-v2 recently rejected follows")
+                    }
                     if wasFollowing {
                         try await self.api.unfollowUser(userID: userID)
                     } else {
@@ -85,7 +98,10 @@ final class LibraryStore {
                 } catch SoundCloudAPIError.httpStatus(let code, _) where profileURL != nil && code != 404 {
                     // api-v2 rejects follows that lack soundcloud.com's request signature; let their own
                     // web client make the request instead (see FollowWebBridge).
-                    self.logger.notice("API follow toggle got HTTP \(code); retrying through FollowWebBridge")
+                    if !Self.skipAPIFollow {
+                        self.logger.notice("API follow toggle got HTTP \(code); retrying through FollowWebBridge")
+                        if code == 403 { UserDefaults.standard.set(Date(), forKey: Self.apiFollowRejectedKey) }
+                    }
                     let token = try await self.api.accessTokenForWebSession()
                     try await FollowWebBridge.shared.setFollowing(
                         !wasFollowing, userID: userID, profileURL: profileURL, oauthToken: token

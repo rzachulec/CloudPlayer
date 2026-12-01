@@ -111,6 +111,12 @@ final class FollowWebBridge: NSObject {
         ]) {
             await config.websiteDataStore.httpCookieStore.setCookie(cookie)
         }
+        // Come back as the same device, like a browser does: a fresh DataDome identity on every follow
+        // looks like a new, unknown client each time and starts getting 403s after a few follows.
+        if let dd = Self.savedDataDomeCookie() {
+            await config.websiteDataStore.httpCookieStore.setCookie(dd)
+            logger.notice("Reusing saved DataDome cookie")
+        }
 
         // Off-screen host window: a view outside any window is treated as hidden and throttled harder.
         // 480×320 instead of a desktop-size view saved ~54 MB peak in testing; the button is still found.
@@ -133,16 +139,24 @@ final class FollowWebBridge: NSObject {
 
         logger.notice("Bridge start: \(follow ? "follow" : "unfollow", privacy: .public) user=\(userID) url=\(profileURL.absoluteString, privacy: .public)")
 
-        defer { teardown(appBefore: appBefore) }
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            pending = cont
-            timeoutTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: Self.timeout)
-                guard !Task.isCancelled else { return }
-                self?.finish(.failure(BridgeError.timedOut))
+        let result: Result<Void, Error>
+        do {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                pending = cont
+                timeoutTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: Self.timeout)
+                    guard !Task.isCancelled else { return }
+                    self?.finish(.failure(BridgeError.timedOut))
+                }
+                wv.load(URLRequest(url: profileURL))
             }
-            wv.load(URLRequest(url: profileURL))
+            result = .success(())
+        } catch {
+            result = .failure(error)
         }
+        await saveDataDomeCookie(from: config.websiteDataStore.httpCookieStore)
+        teardown(appBefore: appBefore)
+        try result.get()
     }
 
     private func finish(_ result: Result<Void, Error>) {
@@ -214,6 +228,9 @@ final class FollowWebBridge: NSObject {
         let method = (dict["method"] as? String ?? "").uppercased()
         let path = dict["path"] as? String ?? ""
         logger.notice("Observed \(method, privacy: .public) \(path, privacy: .public) → \(status)")
+        if let errBody = dict["body"] as? String, !errBody.isEmpty {
+            logger.notice("  response body: \(errBody, privacy: .public)")
+        }
         guard path.hasSuffix("/followings/\(targetUserID)") else { return }
         let matchesIntent = wantFollow ? (method == "POST" || method == "PUT") : method == "DELETE"
         guard matchesIntent else { return }
@@ -222,6 +239,42 @@ final class FollowWebBridge: NSObject {
         } else {
             finish(.failure(BridgeError.requestFailed(status)))
         }
+    }
+
+    // MARK: - DataDome cookie
+
+    /// Only DataDome's device cookie is kept between runs (never the session, which lives in the Keychain).
+    private static let dataDomeDefaultsKey = "cp.followBridge.datadomeCookie"
+
+    private static func savedDataDomeCookie() -> HTTPCookie? {
+        guard let saved = UserDefaults.standard.dictionary(forKey: dataDomeDefaultsKey),
+              let value = saved["value"] as? String, !value.isEmpty,
+              let domain = saved["domain"] as? String else { return nil }
+        let expires = (saved["expires"] as? Date) ?? Date().addingTimeInterval(86_400)
+        guard expires > Date() else { return nil }
+        return HTTPCookie(properties: [
+            .name: "datadome",
+            .value: value,
+            .domain: domain,
+            .path: (saved["path"] as? String) ?? "/",
+            .secure: "TRUE",
+            .expires: expires,
+        ])
+    }
+
+    private func saveDataDomeCookie(from store: WKHTTPCookieStore) async {
+        let cookies = await store.allCookies()
+        guard let dd = cookies.first(where: {
+            $0.name == "datadome" && ($0.domain == "soundcloud.com" || $0.domain.hasSuffix(".soundcloud.com"))
+        }), !dd.value.isEmpty else { return }
+        var saved: [String: Any] = ["value": dd.value, "domain": dd.domain, "path": dd.path]
+        if let exp = dd.expiresDate { saved["expires"] = exp }
+        UserDefaults.standard.set(saved, forKey: Self.dataDomeDefaultsKey)
+    }
+
+    /// Call on sign-out so the next account doesn't inherit this device cookie.
+    static func forgetDeviceCookie() {
+        UserDefaults.standard.removeObject(forKey: dataDomeDefaultsKey)
     }
 
     // MARK: - Measurement
@@ -323,22 +376,32 @@ final class FollowWebBridge: NSObject {
       if (window.__cpFollowObs) return;
       window.__cpFollowObs = true;
       const post = (m) => { try { window.webkit.messageHandlers.cpFollow.postMessage(m); } catch (e) {} };
-      const watch = (method, url, status) => {
+      const watch = (method, url, status, body) => {
         try {
           const u = new URL(url, location.href);
           if (u.hostname !== 'api-v2.soundcloud.com' || u.pathname.indexOf('/followings/') < 0) return;
-          post({ method: String(method || 'GET'), path: u.pathname, status: status | 0 });
+          const m = { method: String(method || 'GET'), path: u.pathname, status: status | 0 };
+          if ((status < 200 || status > 299) && typeof body === 'string') m.body = body.slice(0, 400);
+          post(m);
         } catch (e) {}
       };
       const origFetch = window.fetch;
       window.fetch = function (input, init) {
         const url = typeof input === 'string' ? input : (input && input.url) || '';
         const method = (init && init.method) || (input && input.method) || 'GET';
-        return origFetch.apply(this, arguments).then((r) => { watch(method, url, r.status); return r; });
+        return origFetch.apply(this, arguments).then((r) => {
+          if (r.ok) { watch(method, url, r.status); return r; }
+          r.clone().text().then((t) => watch(method, url, r.status, t), () => watch(method, url, r.status));
+          return r;
+        });
       };
       const origOpen = XMLHttpRequest.prototype.open;
       XMLHttpRequest.prototype.open = function (method, url) {
-        this.addEventListener('loadend', () => watch(method, url, this.status));
+        this.addEventListener('loadend', () => {
+          let t;
+          try { if (this.responseType === '' || this.responseType === 'text') t = this.responseText; } catch (e) {}
+          watch(method, url, this.status, t);
+        });
         return origOpen.apply(this, arguments);
       };
     })();
@@ -376,11 +439,19 @@ final class FollowWebBridge: NSObject {
 // MARK: - WKNavigationDelegate
 
 extension FollowWebBridge: WKNavigationDelegate {
+    /// Start polling for the button as soon as the document arrives; the click script waits for it to render.
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard webView === self.webView else { return }
+        let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+        logger.notice("Page committed in \(ms) ms")
+        driveFollowButton()
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === self.webView else { return }
         let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
         logger.notice("Page loaded in \(ms) ms")
-        driveFollowButton()
+        driveFollowButton() // no-op if already polling
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {

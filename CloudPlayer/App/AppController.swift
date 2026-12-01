@@ -341,6 +341,7 @@ final class AppController {
         tokenRefreshLoop = nil
         audio.shutdown()
         library.reset()
+        FollowWebBridge.forgetDeviceCookie()
         router.reset(to: .likes)
         trackCommentsCache.removeAll()
         trackCommentsInFlight.removeAll()
