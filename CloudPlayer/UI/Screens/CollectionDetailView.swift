@@ -11,6 +11,18 @@ struct CollectionDetailView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var descriptionExpanded = false
+    /// Shared by every album / playlist / station page, like the Likes view mode.
+    @AppStorage("cp.viewMode.collection") private var viewModeRaw: String = TrackListDisplayMode.compact.rawValue
+
+    private var viewMode: Binding<TrackListDisplayMode> {
+        Binding(
+            get: {
+                let mode = TrackListDisplayMode(rawValue: viewModeRaw) ?? .compact
+                return mode == .tiles ? .compact : mode
+            },
+            set: { viewModeRaw = $0.rawValue }
+        )
+    }
 
     private var totalDurationSeconds: Double {
         if !tracks.isEmpty {
@@ -44,24 +56,24 @@ struct CollectionDetailView: View {
                 HStack(spacing: 6) {
                     Text(playlist.isAlbum == true ? "ALBUM" : "PLAYLIST")
                         .font(.system(size: 10.5, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.9))
+                        .foregroundStyle(.bannerInk.opacity(0.9))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2.5)
-                        .background(.white.opacity(0.16), in: Capsule())
+                        .background(.bannerInk.opacity(0.16), in: Capsule())
 
                     if let genre = playlist.genre, !genre.isEmpty {
                         Text("#\(genre)")
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.88))
+                            .foregroundStyle(.bannerInk.opacity(0.88))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2.5)
-                            .background(.white.opacity(0.12), in: Capsule())
+                            .background(.bannerInk.opacity(0.12), in: Capsule())
                     }
                 }
 
                 Text(playlist.title)
                     .font(.system(size: 27, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.bannerInk)
                     .lineLimit(2)
 
                 HStack(spacing: 8) {
@@ -71,10 +83,10 @@ struct CollectionDetailView: View {
                         } label: {
                             Text(user.displayName)
                                 .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.92))
+                                .foregroundStyle(.bannerInk.opacity(0.92))
                         }
                         .buttonStyle(.plain)
-                        Text("·").foregroundStyle(.white.opacity(0.5))
+                        Text("·").foregroundStyle(.bannerInk.opacity(0.5))
                     }
 
                     let count = tracks.isEmpty ? (playlist.trackCount ?? 0) : tracks.count
@@ -86,12 +98,12 @@ struct CollectionDetailView: View {
                     }
                 }
                 .font(.system(size: 12.5))
-                .foregroundStyle(.white.opacity(0.76))
+                .foregroundStyle(.bannerInk.opacity(0.76))
 
                 if let desc = playlist.description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
                     Text(desc)
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.75))
+                        .foregroundStyle(.bannerInk.opacity(0.75))
                         .lineLimit(descriptionExpanded ? nil : 2)
                         .onTapGesture {
                             withAnimation(.easeOut(duration: 0.15)) { descriptionExpanded.toggle() }
@@ -117,15 +129,22 @@ struct CollectionDetailView: View {
                     }
                     .liquidGlassButton()
                     .controlSize(.large)
-                    .tint(.white)
+                    .tint(.bannerInk)
                     .disabled(tracks.isEmpty)
 
                     if let url = playlist.permalinkURL {
                         NativeShareButton(url: url)
                             .liquidGlassButton()
                             .controlSize(.large)
-                            .tint(.white)
+                            .tint(.bannerInk)
                     }
+
+                    LiquidIconPicker(
+                        options: [.compact, .waveform],
+                        selection: viewMode,
+                        symbol: \.symbol,
+                        label: \.label
+                    )
                 }
                 .padding(.top, 4)
             }
@@ -142,18 +161,12 @@ struct CollectionDetailView: View {
             }
             .blur(radius: 44)
             .scaleEffect(1.25)
-            .overlay(
-                LinearGradient(
-                    colors: [.black.opacity(0.32), .black.opacity(0.68)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
+            .overlay(BannerWash(top: 0.32, bottom: 0.68))
         }
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(.white.opacity(0.10), lineWidth: 0.5)
+                .strokeBorder(.bannerInk.opacity(0.10), lineWidth: 0.5)
         )
     }
 
@@ -181,7 +194,7 @@ struct CollectionDetailView: View {
                         NativeTrackRow(
                             track: track,
                             app: app,
-                            mode: .compact,
+                            mode: viewMode.wrappedValue,
                             onPlay: {
                                 app.audio.play(track: track, inContext: tracks, contextTitle: playlist.title)
                             },

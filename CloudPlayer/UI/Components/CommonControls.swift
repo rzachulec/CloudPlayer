@@ -7,6 +7,38 @@ extension Notification.Name {
     static let cpToggleSidebar = Notification.Name("cpToggleSidebar")
 }
 
+// MARK: - Artwork Banners
+
+extension Color {
+    /// Text and icon colour on blurred-artwork banners: white over the dark wash, black over the light one.
+    static let bannerInk = Color(nsColor: NSColor(name: "bannerInk") { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .white : .black
+    })
+}
+
+extension ShapeStyle where Self == Color {
+    static var bannerInk: Color { Color.bannerInk }
+}
+
+/// Wash laid over blurred artwork behind banner text. Dark mode dims towards black (with the
+/// given strengths); light mode washes towards white instead, like Focus Mode, so the banner
+/// matches the rest of the light UI and dark `bannerInk` text stays readable.
+struct BannerWash: View {
+    let top: Double
+    let bottom: Double
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        LinearGradient(
+            colors: colorScheme == .dark
+                ? [.black.opacity(top), .black.opacity(bottom)]
+                : [.white.opacity(min(top + 0.06, 0.34)), .white.opacity(bottom * 0.92)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    }
+}
+
 struct IconButton: View {
     let symbol: String
     var size: CGFloat = 13

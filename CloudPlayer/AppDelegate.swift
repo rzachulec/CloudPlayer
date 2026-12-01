@@ -9,6 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var miniPanel: NSPanel!
     private var statusItem: NSStatusItem!
     private var keyMonitor: Any?
+    /// Set while leaving fullscreen on the way into the mini player; finished in `windowDidExitFullScreen`.
+    private var miniAfterFullScreenExit = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = buildMainMenu()
@@ -79,6 +81,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let fw = focusWindow, fw.isVisible {
             fw.setFrame(mainWindow.frame, display: true)
         }
+        if miniAfterFullScreenExit {
+            miniAfterFullScreenExit = false
+            enterMini()
+        }
+    }
+
+    func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        miniAfterFullScreenExit = false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -164,7 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             focusWindow = fw
         }
         let cornerRadius: CGFloat = isFullScreen ? 0 : 16
-        fw.contentView = NSHostingView(rootView: FocusModeView(app: app, cornerRadius: cornerRadius))
+        fw.contentView = NSHostingView(rootView: FocusModeView(app: app, cornerRadius: cornerRadius, hostWindow: mainWindow))
         fw.setFrame(mainWindow.frame, display: true)
         if fw.parent !== mainWindow {
             mainWindow.addChildWindow(fw, ordered: .above)
@@ -185,6 +195,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func enterMini() {
         hideFocusOverlay()
         app.exitFocusMode()
+        // Hiding a fullscreen window would leave an empty fullscreen Space behind,
+        // so leave fullscreen first and switch to the mini player once that finishes.
+        if mainWindow.styleMask.contains(.fullScreen) {
+            guard !miniAfterFullScreenExit else { return }
+            miniAfterFullScreenExit = true
+            mainWindow.toggleFullScreen(nil)
+            return
+        }
         mainWindow.orderOut(nil)
         miniPanel.orderFrontRegardless()
     }
@@ -391,6 +409,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
 private final class NativeMiniPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+
+    /// The panel is non-activating, so a click alone leaves another app's menu bar up.
+    /// Activate CloudPlayer on any click so its menu bar comes back; the click itself
+    /// still goes through to the control underneath, so play/skip work on the first click.
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            if !NSApp.isActive {
+                NSApp.activate()
+                makeKey()
+            }
+        default:
+            break
+        }
+        super.sendEvent(event)
+    }
 }
 
 private final class FocusOverlayWindow: NSWindow {
