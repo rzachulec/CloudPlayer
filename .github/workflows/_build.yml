@@ -71,6 +71,23 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-spm-
 
+      # Xcode compilation cache: compiled outputs keyed by file contents (not timestamps), so
+      # unchanged files and packages like Nuke are reused across fresh checkouts. One cache holds
+      # both the Debug (tests) and Release (app) outputs. The key restarts every month so it can't
+      # grow forever with stale outputs.
+      - name: Compilation cache key
+        id: cas
+        run: |
+          echo "CAS_PATH=$HOME/xcode-cas" >> "$GITHUB_ENV"
+          echo "prefix=${{ runner.os }}-xcode-cas-$(date -u +%Y-%m)-" >> "$GITHUB_OUTPUT"
+
+      - name: Restore compilation cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CAS_PATH }}
+          key: ${{ steps.cas.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ steps.cas.outputs.prefix }}
+
       - name: Run unit tests
         if: inputs.run_tests
         run: |
@@ -79,6 +96,8 @@ jobs:
             -scheme "$APP_NAME" \
             -configuration Debug \
             -derivedDataPath build \
+            COMPILATION_CACHE_ENABLE_CACHING=YES \
+            COMPILATION_CACHE_CAS_PATH="$CAS_PATH" \
             test
 
       - name: Build universal Release app
@@ -100,6 +119,8 @@ jobs:
             -destination "generic/platform=macOS" \
             ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
+            COMPILATION_CACHE_ENABLE_CACHING=YES \
+            COMPILATION_CACHE_CAS_PATH="$CAS_PATH" \
             "${VERSION_ARGS[@]}" \
             build
 
@@ -107,6 +128,29 @@ jobs:
           lipo -archs "$APP/Contents/MacOS/$APP_NAME"
           test -f "$APP/Contents/Resources/AppIcon.icns"
           echo "APP=$APP" >> "$GITHUB_ENV"
+
+      # Pull requests can only read caches saved on main (or on themselves), and merges skip the
+      # tests, so compile the Debug test build here too. Mostly cache hits after the first time.
+      - name: Warm Debug cache for pull requests
+        if: inputs.build_app && !inputs.run_tests && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        run: |
+          xcodebuild \
+            -project "$APP_NAME.xcodeproj" \
+            -scheme "$APP_NAME" \
+            -configuration Debug \
+            -derivedDataPath build \
+            COMPILATION_CACHE_ENABLE_CACHING=YES \
+            COMPILATION_CACHE_CAS_PATH="$CAS_PATH" \
+            build-for-testing
+
+      # Saved right after compiling (and whether or not later steps fail), so the next run starts warm.
+      - name: Save compilation cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CAS_PATH }}
+          key: ${{ steps.cas.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Embed update metadata
         if: inputs.build_app
