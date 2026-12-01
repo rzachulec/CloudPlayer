@@ -13,6 +13,10 @@ final class LibraryStore {
     /// instead of waiting for SoundCloud (and the cached copy) to catch up.
     private(set) var unlikedTrackIDs: Set<Int> = []
     private(set) var unfollowedUserIDs: Set<Int> = []
+    /// Liked playlists / albums / stations, by `SCPlaylist.stableID`.
+    private(set) var likedCollectionIDs: Set<String> = []
+    /// Unliked this session: library lists hide these right away.
+    private(set) var unlikedCollectionIDs: Set<String> = []
     private let api: SoundCloudAPI
     /// Called with a user-facing message when an optimistic toggle had to be rolled back.
     var onMutationFailed: ((String) -> Void)?
@@ -28,6 +32,43 @@ final class LibraryStore {
 
     func isFollowing(_ userID: Int) -> Bool {
         followedUserIDs.contains(userID)
+    }
+
+    func isLiked(_ playlist: SCPlaylist) -> Bool {
+        likedCollectionIDs.contains(playlist.stableID)
+    }
+
+    func registerLikedCollectionIDs(_ ids: Set<String>) {
+        likedCollectionIDs.formUnion(ids.subtracting(unlikedCollectionIDs))
+    }
+
+    /// Optimistic like / unlike of a playlist, album or station; rolls back if SoundCloud refuses.
+    func toggleLike(playlist: SCPlaylist, userID: Int?) {
+        guard let userID else { return }
+        let key = playlist.stableID
+        let wasLiked = likedCollectionIDs.contains(key)
+        setCollectionLiked(key, !wasLiked)
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.api.setPlaylistLiked(!wasLiked, userID: userID, playlist: playlist)
+            } catch {
+                self.logger.error("Like toggle failed for \(key, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                self.setCollectionLiked(key, wasLiked)
+                self.onMutationFailed?(wasLiked ? "Couldn't remove the like. Try again." : "Couldn't save the like. Try again.")
+            }
+        }
+    }
+
+    private func setCollectionLiked(_ key: String, _ liked: Bool) {
+        if liked {
+            likedCollectionIDs.insert(key)
+            unlikedCollectionIDs.remove(key)
+        } else {
+            likedCollectionIDs.remove(key)
+            unlikedCollectionIDs.insert(key)
+        }
     }
 
     func registerLikedTracks(_ tracks: [SCTrack]) {
@@ -142,6 +183,8 @@ final class LibraryStore {
         followedUserIDs.removeAll()
         unlikedTrackIDs.removeAll()
         unfollowedUserIDs.removeAll()
+        likedCollectionIDs.removeAll()
+        unlikedCollectionIDs.removeAll()
     }
 }
 

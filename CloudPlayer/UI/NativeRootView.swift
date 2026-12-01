@@ -27,6 +27,11 @@ struct NativeRootView: View {
 }
 
 private struct NativeMainShell: View {
+    /// Narrowest the detail column gets: a playlist page's action row (Play, Shuffle, Edit,
+    /// Add, Share, view picker) must fit on one line beside the cover.
+    static let detailMinWidth: CGFloat = 640
+    static let queueWidth: CGFloat = 320
+
     @Bindable var app: AppController
     var onMini: () -> Void
     var onSignOut: () -> Void
@@ -116,7 +121,7 @@ private struct NativeMainShell: View {
                 .padding(.trailing, app.audio.queueVisible ? 320 : 0)
                 .animation(.easeOut(duration: 0.22), value: app.audio.queueVisible)
             }
-            .frame(minWidth: app.audio.queueVisible ? 880 : 560, minHeight: 440)
+            .frame(minWidth: Self.detailMinWidth + (app.audio.queueVisible ? Self.queueWidth : 0), minHeight: 440)
             .toolbar {
                 ToolbarItemGroup(placement: .navigation) {
                     Button(action: toggleSidebar) {
@@ -167,6 +172,9 @@ private struct NativeMainShell: View {
         }
         }
         .coordinateSpace(name: "cpRootWindow")
+        .sheet(item: $app.playlistEditor) { request in
+            PlaylistEditorSheet(request: request, app: app)
+        }
     }
 
     @ViewBuilder
@@ -226,7 +234,7 @@ private struct NativeMainShell: View {
 
         if visible {
             let sidebarAllowance: CGFloat = columns == .detailOnly ? 0 : 165
-            let desiredMinWidth = sidebarAllowance + 560 + 320
+            let desiredMinWidth = sidebarAllowance + Self.detailMinWidth + Self.queueWidth
             let screenVisible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
             let targetWidth = min(desiredMinWidth, screenVisible?.width ?? desiredMinWidth)
 

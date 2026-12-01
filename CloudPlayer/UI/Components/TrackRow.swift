@@ -34,6 +34,8 @@ struct NativeTrackRow: View {
     var mode: TrackListDisplayMode = .compact
     var onPlay: () -> Void
     var onArtistTap: ((SCUser) -> Void)?
+    /// Set on a playlist the user owns: adds "Remove from Playlist" to the context menu.
+    var onRemoveFromPlaylist: (() -> Void)? = nil
 
     @State private var isHovered = false
 
@@ -126,7 +128,7 @@ struct NativeTrackRow: View {
             app.router.navigate(to: .track(track))
         }
         .contextMenu {
-            TrackContextMenu(track: track, app: app, onPlay: onPlay)
+            TrackContextMenu(track: track, app: app, onPlay: onPlay, onRemoveFromPlaylist: onRemoveFromPlaylist)
         }
     }
 
@@ -238,6 +240,7 @@ struct TrackContextMenu: View {
     let track: SCTrack
     @Bindable var app: AppController
     var onPlay: () -> Void
+    var onRemoveFromPlaylist: (() -> Void)? = nil
 
     var body: some View {
         let liked = app.library.isLiked(track.id)
@@ -261,6 +264,10 @@ struct TrackContextMenu: View {
         }
         Button(liked ? "Unlike" : "Like", systemImage: liked ? "heart.slash" : "heart") {
             app.toggleLike(track)
+        }
+        AddToPlaylistMenu(tracks: [track], app: app)
+        if let onRemoveFromPlaylist {
+            Button("Remove from Playlist", systemImage: "minus.circle", role: .destructive, action: onRemoveFromPlaylist)
         }
         if let url = track.permalinkURL {
             Divider()

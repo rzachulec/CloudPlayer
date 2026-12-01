@@ -279,6 +279,99 @@ actor SoundCloudAPI {
         try await get(path: "/playlists/\(id)")
     }
 
+    // MARK: - Playlist / Album / Station Likes
+
+    /// Likes (saves to library) a playlist or album by numeric ID, or a station by its URN.
+    func setPlaylistLiked(_ liked: Bool, userID: Int, playlist: SCPlaylist) async throws {
+        let path: String
+        if let id = playlist.id {
+            path = "/users/\(userID)/playlist_likes/\(id)"
+        } else if let urn = playlist.urn {
+            path = "/users/\(userID)/system_playlist_likes/\(urn)"
+        } else {
+            throw SoundCloudAPIError.invalidURL
+        }
+        _ = try await sendData(path: path, method: liked ? "PUT" : "DELETE")
+    }
+
+    /// `stableID`s of every playlist, album and station the user has liked, from `/me/library/all`.
+    func fetchLikedCollectionIDs(maxPages: Int = 10) async throws -> Set<String> {
+        var ids = Set<String>()
+        var next: String?
+        for page in 0..<maxPages {
+            let result = try await fetchLibraryCollections(limit: 200, nextHref: page == 0 ? nil : next)
+            for item in result.collection where (item.type ?? "").contains("like") {
+                if let pl = item.resolvedPlaylist { ids.insert(pl.stableID) }
+            }
+            guard let n = result.nextHref, !n.isEmpty else { break }
+            next = n
+        }
+        return ids
+    }
+
+    // MARK: - Playlist Editing
+
+    /// Creates a playlist owned by the signed-in user. `sharing` is "public" or "private".
+    func createPlaylist(title: String, description: String? = nil, sharing: String, trackIDs: [Int]) async throws -> SCPlaylist {
+        var fields: [String: Any] = ["title": title, "sharing": sharing, "tracks": trackIDs]
+        if let description, !description.isEmpty { fields["description"] = description }
+        return try await sendPlaylist(path: "/playlists", method: "POST", fields: fields)
+    }
+
+    /// Updates a playlist the user owns. Only non-nil fields are sent. `trackIDs` replaces the
+    /// whole tracklist, so callers must pass the full, current list (see `PlaylistStore`).
+    func updatePlaylist(
+        id: Int,
+        title: String? = nil,
+        description: String? = nil,
+        sharing: String? = nil,
+        trackIDs: [Int]? = nil
+    ) async throws -> SCPlaylist {
+        var fields: [String: Any] = [:]
+        if let title { fields["title"] = title }
+        if let description { fields["description"] = description }
+        if let sharing { fields["sharing"] = sharing }
+        if let trackIDs { fields["tracks"] = trackIDs }
+        return try await sendPlaylist(path: "/playlists/\(id)", method: "PUT", fields: fields)
+    }
+
+    func deletePlaylist(id: Int) async throws {
+        _ = try await sendData(path: "/playlists/\(id)", method: "DELETE")
+    }
+
+    private func sendPlaylist(path: String, method: String, fields: [String: Any]) async throws -> SCPlaylist {
+        let body = try JSONSerialization.data(withJSONObject: ["playlist": fields])
+        let data = try await sendData(path: path, method: method, body: body)
+        do {
+            return try JSONDecoder().decode(SCPlaylist.self, from: data)
+        } catch {
+            throw SoundCloudAPIError.decodingFailed(error.localizedDescription)
+        }
+    }
+
+    /// Every playlist (not album) the user created, following pagination.
+    func fetchAllOwnPlaylists(userID: Int, maxPages: Int = 10) async throws -> [SCPlaylist] {
+        var all: [SCPlaylist] = []
+        var next: String?
+        for page in 0..<maxPages {
+            let result: SCCollectionPage<SCPlaylist> = if page == 0 {
+                try await get(
+                    path: "/users/\(userID)/playlists_without_albums",
+                    query: [
+                        URLQueryItem(name: "limit", value: "200"),
+                        URLQueryItem(name: "linked_partitioning", value: "1"),
+                    ]
+                )
+            } else {
+                try await get(path: next ?? "")
+            }
+            all.append(contentsOf: result.collection)
+            guard let n = result.nextHref, !n.isEmpty else { break }
+            next = n
+        }
+        return all
+    }
+
     func fetchTracks(ids: [Int]) async throws -> [SCTrack] {
         guard !ids.isEmpty else { return [] }
         var all: [SCTrack] = []
