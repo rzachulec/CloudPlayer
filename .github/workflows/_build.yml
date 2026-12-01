@@ -70,6 +70,20 @@ jobs:
         with:
           xcode-version: latest-stable
 
+      # Since Xcode 26 the Metal compiler is a separate download, and runner images don't always
+      # include it for the selected Xcode. Focus Mode's backdrop is a Metal shader, so fetch it only
+      # when it's missing.
+      - name: Ensure Metal toolchain
+        run: |
+          # Probe by compiling, not `metal --version`: a stub can answer that without the toolchain.
+          printf 'kernel void k() {}\n' > "$RUNNER_TEMP/probe.metal"
+          if xcrun metal -c "$RUNNER_TEMP/probe.metal" -o "$RUNNER_TEMP/probe.air" 2>/dev/null; then
+            echo "Metal toolchain present"
+          else
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun metal -c "$RUNNER_TEMP/probe.metal" -o "$RUNNER_TEMP/probe.air"
+          fi
+
       - name: Cache SwiftPM packages
         uses: actions/cache@v4
         with:
