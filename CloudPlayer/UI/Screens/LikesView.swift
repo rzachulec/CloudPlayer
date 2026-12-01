@@ -109,7 +109,16 @@ struct LikesView: View {
         }
     }
 
+    /// Full labels when they fit; otherwise Play / Shuffle drop to icons so the row never
+    /// grows wider than the window (which pushed the whole page sideways at minimum width).
     private var header: some View {
+        ViewThatFits(in: .horizontal) {
+            headerRow(compact: false)
+            headerRow(compact: true)
+        }
+    }
+
+    private func headerRow(compact: Bool) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Likes")
@@ -119,6 +128,8 @@ struct LikesView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }
+            // Never wrap the title letter by letter at narrow widths; the filter field shrinks instead.
+            .fixedSize()
 
             Spacer(minLength: 12)
 
@@ -164,15 +175,19 @@ struct LikesView: View {
                     }
                 } label: {
                     Label("Play", systemImage: "play.fill")
+                        .iconOnly(compact)
                 }
                 .liquidGlassButton(prominent: true)
+                .help("Play")
 
                 Button {
                     app.audio.playShuffled(tracks: filteredTracks, contextTitle: "Likes")
                 } label: {
                     Label("Shuffle", systemImage: "shuffle")
+                        .iconOnly(compact)
                 }
                 .liquidGlassButton()
+                .help("Shuffle")
             }
         }
     }
@@ -347,5 +362,12 @@ struct LikesView: View {
                 // Keep existing list on pagination error
             }
         }
+    }
+}
+
+private extension Label where Title == Text, Icon == Image {
+    @ViewBuilder
+    func iconOnly(_ active: Bool) -> some View {
+        if active { labelStyle(.iconOnly) } else { self }
     }
 }

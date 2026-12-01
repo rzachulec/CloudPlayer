@@ -139,11 +139,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         p.isReleasedWhenClosed = false
         p.delegate = self
 
-        let host = NSHostingView(rootView: NativeMiniPlayerView(app: app) { [weak self] in
-            self?.exitMini()
-        })
+        let host = NSHostingView(rootView: NativeMiniPlayerView(
+            app: app,
+            onExpand: { [weak self] in self?.exitMini() },
+            onResize: { [weak self] size in self?.resizeMini(to: size) }
+        ))
+        // The view sizes the panel itself (compact ↔ cover), keeping the top edge in place.
+        host.sizingOptions = []
         p.contentView = host
-        p.setContentSize(host.fittingSize)
+        p.setContentSize(NativeMiniPlayerView.size(cover: UserDefaults.standard.bool(forKey: "miniPlayerCoverMode")))
         p.invalidateShadow()
 
         if !p.setFrameUsingName("MiniPlayerV2"), let screen = NSScreen.main?.visibleFrame {
@@ -151,6 +155,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         p.setFrameAutosaveName("MiniPlayerV2")
         miniPanel = p
+    }
+
+    /// Resizes the mini panel to `size`, growing / shrinking downward from its top edge
+    /// and nudged back on screen if the cover layout would spill off the bottom.
+    private func resizeMini(to size: CGSize) {
+        guard let p = miniPanel else { return }
+        var frame = p.frame
+        if frame.size != size {
+            frame.origin.y = frame.maxY - size.height
+            frame.size = size
+            if let visible = (p.screen ?? NSScreen.main)?.visibleFrame, frame.minY < visible.minY {
+                frame.origin.y = visible.minY
+            }
+            p.setFrame(frame, display: true)
+        }
+        p.invalidateShadow()
     }
 
     private func showFocusOverlay() {
