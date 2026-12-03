@@ -116,7 +116,11 @@ enum CoverFringe {
         let core = remap(blur(subject, sigma: 0.002 * Double(n), in: rect), scale: 2.5, bias: 0).cropped(to: rect)
 
         // A designed cover stays crisp, edges and all (bar a textured border, below).
-        let text = textMask(words, side: n)
+        // Text Vision reads, and line art it doesn't (outlined or cropped lettering, thin graphics).
+        var text = textMask(words, side: n)
+        if let lines = lineArt(cg, side: n) {
+            text = text.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: lines]).cropped(to: rect)
+        }
         var out = sharp
         if k > 0.02 {
             out = soften(sharp, core: core, subject: subject, text: text, k: k, side: n)
@@ -571,6 +575,80 @@ enum CoverFringe {
         return blurred.applyingFilter("CIBlendWithMask", parameters: [
             kCIInputBackgroundImageKey: cover, kCIInputMaskImageKey: amount,
         ]).cropped(to: rect)
+    }
+
+    /// Line art: thin crisp lines on a clean ground, such as outlined or stylised lettering that
+    /// Vision doesn't read (it finds no text in a stack of outlined words cut off by the frame),
+    /// rules, line graphics. Kept sharp like text: blurred, it smudges into grey.
+    /// At `lineArtSide`² in sRGB luminance:
+    /// - Line pixels: the fine residual (luminance − its σ 1 px blur) above `lineArtStep`, where
+    ///   the gradient of a σ 2.5 px blur stays below it: a ridge (the same ground on both sides),
+    ///   not a step between two fills, so a cartoon's outlines and a photo's edges mostly don't count.
+    /// - Their density over σ 2% of the side, from `lineArtDensity`'s lower end to its upper.
+    /// - Clean ground: line pixels must make up `lineArtClean` of the pixels with any fine detail
+    ///   (residual over `lineArtFaint`), so grain, foliage and scratches, thin lines among many
+    ///   fainter ones, don't count.
+    /// Then grown (σ 1.5%, doubled) to cover the letters' insides and a margin.
+    static let lineArtSide = 512
+    static let lineArtStep: Float = 0.06
+    static let lineArtFaint: Float = 0.02
+    static let lineArtDensity: (Float, Float) = (0.01, 0.04)
+    static let lineArtClean: (Float, Float) = (0.2, 0.4)
+
+    private static func lineArt(_ cg: CGImage, side n: Int) -> CIImage? {
+        let m = lineArtSide
+        guard let rgba = rgba8(cg, width: m, height: m) else { return nil }
+        let luma = (0..<(m * m)).map { i -> Float in
+            (0.2126 * Float(rgba[i * 4]) + 0.7152 * Float(rgba[i * 4 + 1]) + 0.0722 * Float(rgba[i * 4 + 2])) / 255
+        }
+        let fine = gaussian(luma, m, sigma: 1)
+        let broad = gaussian(luma, m, sigma: 2.5)
+        func at(_ x: Int, _ y: Int) -> Float { broad[min(max(y, 0), m - 1) * m + min(max(x, 0), m - 1)] }
+        var line = [Float](repeating: 0, count: m * m), detail = line
+        for y in 0..<m {
+            for x in 0..<m {
+                let i = y * m + x
+                let residual = abs(luma[i] - fine[i])
+                // Central differences ×2.5: the step height a σ 2.5 px blur spreads over that width.
+                let gx = (at(x + 1, y) - at(x - 1, y)) * 0.5, gy = (at(x, y + 1) - at(x, y - 1)) * 0.5
+                let step = (gx * gx + gy * gy).squareRoot() * 2.5
+                if residual > lineArtStep && step < residual { line[i] = 1 }
+                if residual > lineArtFaint { detail[i] = 1 }
+            }
+        }
+        let spread = 0.02 * Double(m)
+        let density = gaussian(line, m, sigma: spread)
+        let busy = gaussian(detail, m, sigma: spread)
+        let raw = (0..<(m * m)).map { i in
+            smoothstep(lineArtDensity.0, lineArtDensity.1, density[i])
+                * smoothstep(lineArtClean.0, lineArtClean.1, density[i] / (busy[i] + 1e-3))
+        }
+        guard raw.contains(where: { $0 > 0.05 }) else { return nil }
+        let grown = gaussian(raw, m, sigma: 0.015 * Double(m)).map { min($0 * 2, 1) }
+        return upscaled(grown, from: m, to: n)
+    }
+
+    /// Separable Gaussian blur of an `m` × `m` grid, σ in texels, edges clamped.
+    private static func gaussian(_ values: [Float], _ m: Int, sigma: Double) -> [Float] {
+        let radius = Int((sigma * 3).rounded(.up))
+        let weights = (-radius...radius).map { Float(exp(-0.5 * Double($0 * $0) / (sigma * sigma))) }
+        let total = weights.reduce(0, +)
+        var across = [Float](repeating: 0, count: m * m), out = across
+        for y in 0..<m {
+            for x in 0..<m {
+                var acc: Float = 0
+                for (j, w) in weights.enumerated() { acc += values[y * m + min(max(x + j - radius, 0), m - 1)] * w }
+                across[y * m + x] = acc / total
+            }
+        }
+        for y in 0..<m {
+            for x in 0..<m {
+                var acc: Float = 0
+                for (j, w) in weights.enumerated() { acc += across[min(max(y + j - radius, 0), m - 1) * m + x] * w }
+                out[y * m + x] = acc / total
+            }
+        }
+        return out
     }
 
     // MARK: Subject
