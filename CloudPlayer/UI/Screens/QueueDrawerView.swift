@@ -85,10 +85,11 @@ struct QueueDrawerView: View {
         if !tracks.isEmpty {
             let shown = limit.map { min($0, tracks.count) } ?? tracks.count
             Section(title) {
-                // Rows are identified by position: the same track can be queued more than once.
-                ForEach(0..<shown, id: \.self) { index in
-                    let slot = PlaybackQueue.Slot(section: section, index: index)
-                    QueueRowView(track: tracks[index], isCurrent: false) {
+                // Rows are identified by section and position: the same track can be queued more
+                // than once, and a bare index repeats across sections (the list then reused the
+                // first Queued row for the first From Likes one).
+                ForEach((0..<shown).map { PlaybackQueue.Slot(section: section, index: $0) }, id: \.self) { slot in
+                    QueueRowView(track: tracks[slot.index], isCurrent: false) {
                         remove([slot])
                     }
                     .tag(QueueRow.slot(slot))
@@ -223,3 +224,11 @@ private struct QueueRowView: View {
         .onHover { isHovered = $0 }
     }
 }
+
+#if DEBUG
+#Preview {
+    @Previewable @State var app = AppController.preview()
+    QueueDrawerView(app: app)
+        .frame(width: 340, height: 640)
+}
+#endif
