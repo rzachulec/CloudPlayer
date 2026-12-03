@@ -40,7 +40,7 @@ float2 layerUV(float2 p, float4 m, float2 o) {
 }
 
 // Cover atlas (layout in `CoverAtlas`, FocusModeView.swift): the cover in the top N × N,
-// then `kStripRows` rows of the edge strip, then one row of containment (see `edgeContained`). Row 0 is the unblurred edge colour by angle; rows
+// then `kStripRows` rows of the edge strip, then one row of containment in red (see `edgeContained`) and texture in green (`edgeTexture`). Row 0 is the unblurred edge colour by angle; rows
 // 1…15 blur it around the edge with σ from kStripSigmaMin to kStripSigmaMax (fractions of the full
 // turn), geometrically spaced. Each row is N texels: texels 1…N−2 are the samples, texel 0 and
 // N−1 repeat the far end, so linear filtering wraps across the seam.
@@ -77,6 +77,15 @@ float edgeContained(texture2d<half> atlas, sampler s, float turn, float n) {
     float h = n + kAtlasExtraRows;
     float x = 1.5 + fract(turn) * (n - 2.0);
     return float(atlas.sample(s, float2(x / n, (n + float(kStripRows) + 0.5) / h)).r);
+}
+
+/// 0…1: whether the cover's edge in direction `turn` is a uniform colour with fine texture on top
+/// (see `CoverAtlas.texture(of:)`): there the smear starts blurred, so the texture blurs in rather
+/// than streaking out.
+float edgeTexture(texture2d<half> atlas, sampler s, float turn, float n) {
+    float h = n + kAtlasExtraRows;
+    float x = 1.5 + fract(turn) * (n - 2.0);
+    return float(atlas.sample(s, float2(x / n, (n + float(kStripRows) + 0.5) / h)).g);
 }
 
 /// Distance from the centre along unit direction `u` (first quadrant: |u|) to the boundary of a
@@ -158,10 +167,16 @@ float rayToRoundedRect(float2 u, float2 h, float r) {
         float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - coverRadius;
         float W = min(coverRect.z, coverRect.w);
 
-        if (d <= 0.0) {
+        // The smear can't reach further than its longest streak on the loudest passage (1.28 ×
+        // 1.25 × the base reach) allows; past 2.5× that its falloff is under 0.2% and the pixel
+        // is left alone. Skips the smear's maths for most of the window, more while hovered (reach
+        // 30%) and none at all before the hand-over (nothing shows yet).
+        float maxReach = 0.8 * W * 1.28 * 1.25 * smearGrowth * (1.0 - 0.7 * hover);
+        if (coverAmount <= 0.0) {
+        } else if (d <= 0.0) {
             float2 uv = (position - coverRect.xy) / coverRect.zw;
             rgb = mix(rgb, coverSharp(cover, s, uv, atlasN), coverAmount);
-        } else if (d < 3.0 * W) {
+        } else if (d < min(3.0 * W, 2.5 * maxReach)) {
             // Each pixel's streak runs along a ray from the cover's centre, so streaks fan out
             // instead of each side pushing out a parallel band (which drew a plus sign). The
             // streaks bend and sway further down, once their direction is settled.
@@ -222,31 +237,49 @@ float rayToRoundedRect(float2 u, float2 h, float r) {
             turn = fract((a + M_PI_F) / (2.0 * M_PI_F));
             u = normalize(float2(cos(a), sin(a)) * half_);              // final streak direction
 
-            // Rising fast (square root) to full by 0.15× the width: the strip holds only the
-            // border ring, so however strong the blur, nothing from inside the cover gets in.
-            // Ragged: how far out the sharp edge pixels give way to blur varies around the cover
-            // (0.35…2.2×, waves of the streak's angle drifting slowly), so the transition doesn't
-            // trace a second, softer square around the cover. Whole numbers of waves per turn, so
-            // it joins up all the way round.
+            // One continuous blur, smooth all the way: σ = full × x² / (x² + 1), x the distance
+            // in units of 0.12× the width. From 0 at the border (so the smear starts as the
+            // cover's own edge, the streaks leaving it at right angles still distinct) it eases in
+            // with the square of the distance, is 40% of full (3.3% of the side) by 0.1× the width,
+            // enough to merge fine detail (bristles ~2% of the side), and levels off slowly: 75%
+            // by 0.2×, 95% by half the width, so broader colour along the edge (a glow, a band a
+            // few % of the side) carries well out before it mixes with its surroundings.
+            // (Full blur by 0.1× the width washed such colour out in a short stub; two pieces
+            // joined there, fast then slow, showed the join as a faint ring around the cover; a
+            // square root was a third of the way to full 1% of the width out, so the smear went
+            // flat almost at once.)
+            // (A cross-fade from the sharp edge pixel to a separately blurred colour kept a
+            // quarter of the sharp pixel at the end of r, and dark detail on a light cover still
+            // streaked out as bristles; jumping from it to a blur over a few points drew a line.)
+            // The strip holds only the border ring, so however strong the blur, nothing from
+            // inside the cover gets in.
+            // Ragged: how fast the blur builds varies around the cover (0.7…1.4×, waves of the
+            // streak's angle drifting slowly), so it doesn't trace a second, softer square around
+            // the cover. Whole numbers of waves per turn, so it joins up all the way round.
             float rag = 0.5 + 0.5 * (0.5 * sin(5.0 * a + 0.21 * t)
                                    + 0.3 * sin(11.0 * a - 0.17 * t + 2.0)
                                    + 0.2 * sin(17.0 * a + 0.29 * t + 4.0));
-            float ragged = mix(0.35, 2.2, rag);
-            float sigma = 0.08 * sqrt(saturate(d / (0.15 * W * ragged)));  // fraction of the side
+            float ragged = mix(0.7, 1.4, rag);
+            float x2 = d / (0.12 * W * ragged);
+            x2 *= x2;
+            float sigma = 0.08 * x2 / (x2 + 1.0);                       // fraction of the side
+            // Where the edge is a uniform colour with fine texture on top (droplets, grain), the
+            // blur starts at 3.5% of the side right at the border and the smear starts from that,
+            // not the edge pixel: the texture blurs in instead of each speck streaking out.
+            float textured = edgeTexture(cover, s, turn, atlasN);
+            sigma = max(sigma, 0.035 * textured);
             float3 c = edgeStrip(cover, s, turn, sigma * 0.25, atlasN);  // side → full turn
             // Right at the border, the exact cover pixel where the streak leaves it, so the smear
             // continues the cover seamlessly (the strip samples the edge every ~2 pt and ignores
-            // the rounded corners).
+            // the rounded corners). Only over the first 1% of the width, where the strip is
+            // barely blurred yet (σ under 1% of the side) and the two agree.
             float2 hit = u * rayToRoundedRect(abs(u), half_, coverRadius);
             float2 src = coverRect.xy + half_ + hit - u * 1.5;
             float3 edgePx = coverSharp(cover, s, (src - coverRect.xy) / coverRect.zw, atlasN);
             // Except where an object meets the border: there the smear starts from the background
             // around it (the strip's unblurred row), so the object ends at the cover's edge.
             edgePx = mix(edgePx, edgeStrip(cover, s, turn, 0.0, atlasN), edgeContained(cover, s, turn, atlasN));
-            // Linear from the exact edge pixel at the border to the blurred edge colour 5% of the
-            // width out. (An S-curve here stayed almost all edge pixel for the first stretch, so
-            // detailed subject along the border streaked out as a sharp, bristly band.)
-            c = mix(edgePx, c, saturate(d / (0.02 * W * ragged)));
+            c = mix(edgePx, c, max(smoothstep(0.0, 0.01 * W, d), textured));
 
             // Fixed reach, with a per-streak variation (keyed by the streak's direction, drifting)
             // so the outline isn't a perfect halo and streaks grow and recede. No colour-match rule: where

@@ -32,6 +32,9 @@ struct FocusModeView: View {
     /// works with the cover instead of against it. Nil for mid-tone covers: the system setting.
     /// Kept while the next track's cover is measured, so a track change doesn't flicker.
     @State private var coverScheme: ColorScheme?
+    /// Whether the backdrop's embedded copy of the cover is built (`EmbeddedCoverReadyKey`): the
+    /// cover view only hands over to it then.
+    @State private var embeddedReady = false
 
     private var track: SCTrack? { app.focusTrack ?? app.audio.currentTrack }
     private var zoomCover: Bool { app.focusZoomAnimation }
@@ -87,8 +90,11 @@ struct FocusModeView: View {
                                 // At rest the backdrop shows the cover melted into the folds; hovering
                                 // brings the sharp cover back over it and grows it to say "button".
                                 // Still hit-testable while transparent.
-                                .opacity(isCoverHovered || coverSettledAt == nil ? 1 : 0)
+                                // Not before the embedded copy is built (preparing it can take
+                                // longer than the settle), or neither would show the cover.
+                                .opacity(isCoverHovered || coverSettledAt == nil || !embeddedReady ? 1 : 0)
                                 .animation(.easeOut(duration: 0.4), value: coverSettledAt)
+                                .animation(.easeOut(duration: 0.4), value: embeddedReady)
                                 .scaleEffect(isCoverHovered && expanded ? 1.03 : 1.0)
                                 .animation(.easeOut(duration: 0.18), value: isCoverHovered)
                             }
@@ -153,6 +159,7 @@ struct FocusModeView: View {
         .ignoresSafeArea()
         .coordinateSpace(name: "focus")
         .onPreferenceChange(FocusCoverFrameKey.self) { coverFrame = $0 }
+        .onPreferenceChange(EmbeddedCoverReadyKey.self) { embeddedReady = $0 }
         .contentShape(Rectangle())
         .onContinuousHover { phase in
             switch phase {
@@ -247,6 +254,12 @@ struct CoverHoverRamp: Equatable {
     func retargeted(to target: Double, at date: Date) -> Self {
         Self(from: value(at: date), to: target, at: date)
     }
+}
+
+/// True once the backdrop has built its embedded copy of the cover (its `CoverAtlas`).
+private struct EmbeddedCoverReadyKey: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
 
 private struct FocusCoverFrameKey: PreferenceKey {
@@ -609,28 +622,38 @@ struct FocusPulse {
 /// - `time`: a clock running at 1 + `speedGain` × slope (0.5…2×). It has to accumulate:
 ///   scaling time directly would jump the motion whenever the rate changed.
 /// - `swell` (0…1, 0.5 steady): the slope for the shader's bend depth.
+/// - `level`: the live level through an envelope that rises at `attackGain` per second and
+///   falls at `releaseGain`, for the streaks' reach and glow: each kick pushes them out at once
+///   and they ease back over about ¼ s. Raw, every kick snapped them out and back (the
+///   waveform's beat term spikes per hit); a slow attack (5/s) missed the kicks altogether.
 /// A frame gap over 0.1 s (pause, hidden window) counts as 0.1 s, so nothing ever leaps.
 /// Deliberately not observable: advancing it mustn't redraw the view.
 final class BeatClock {
-    static let fastGain = 5.0
-    static let slowGain = 0.8
+    static let fastGain = 4.0
+    static let slowGain = 0.6
     static let speedGain = 4.0
+    static let attackGain = 14.0
+    static let releaseGain = 4.0
     private var time: Double?
     private var fast: Double?
     private var slow: Double?
+    private var envelope: Double?
     private var last: Date?
 
-    func advance(to date: Date, level target: Double, from start: Double) -> (time: Double, swell: Double) {
+    func advance(to date: Date, level target: Double, from start: Double) -> (time: Double, swell: Double, level: Double) {
         let dt = last.map { min(max(date.timeIntervalSince($0), 0), 0.1) } ?? 0
         last = date
-        var fast = self.fast ?? target, slow = self.slow ?? target
-        fast += (target - fast) * (1 - exp(-Self.fastGain * dt))
-        slow += (target - slow) * (1 - exp(-Self.slowGain * dt))
-        self.fast = fast; self.slow = slow
-        let slope = fast - slow
+        func follow(_ value: Double?, _ gain: Double) -> Double {
+            let v = value ?? target
+            return v + (target - v) * (1 - exp(-gain * dt))
+        }
+        fast = follow(fast, Self.fastGain)
+        slow = follow(slow, Self.slowGain)
+        envelope = follow(envelope, target > (envelope ?? target) ? Self.attackGain : Self.releaseGain)
+        let slope = fast! - slow!
         let now = (time ?? start) + dt * min(max(1 + Self.speedGain * slope, 0.5), 2)
         time = now
-        return (now, min(max(0.5 + 3 * slope, 0), 1))
+        return (now, min(max(0.5 + 3 * slope, 0), 1), envelope!)
     }
 }
 
@@ -639,13 +662,18 @@ final class BeatClock {
 /// the way the cover already leans instead of greying it out. Brightness is the mean Rec. 709 luma
 /// of the gamma-encoded sRGB pixels, which tracks perceived lightness closely enough; covers in
 /// the middle band (`darkBelow`…`lightAbove`) keep the system setting.
+/// A circle in a square (`CoverFringe.discInSquare`) goes by its ground instead: the smear around
+/// it carries only the ground's colour, so that's what the backdrop has to suit, not the label.
 enum CoverTone {
     static let darkBelow = 0.42
     static let lightAbove = 0.6
 
     static func scheme(for image: NSImage) -> ColorScheme? {
-        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
-              let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        if let ground = CoverFringe.discInSquare(cg)?.background {
+            return scheme(luma: 0.2126 * Double(ground.red) + 0.7152 * Double(ground.green) + 0.0722 * Double(ground.blue))
+        }
+        guard let srgb = CGColorSpace(name: CGColorSpace.sRGB),
               let ctx = CGContext(data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 32 * 4,
                                   space: srgb, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
               let data = ctx.data else { return nil }
@@ -656,8 +684,11 @@ enum CoverTone {
         for i in 0..<(32 * 32) {
             sum += 0.2126 * Double(px[i * 4]) + 0.7152 * Double(px[i * 4 + 1]) + 0.0722 * Double(px[i * 4 + 2])
         }
-        let luma = sum / (32 * 32 * 255)
-        return luma < darkBelow ? .dark : luma > lightAbove ? .light : nil
+        return scheme(luma: sum / (32 * 32 * 255))
+    }
+
+    private static func scheme(luma: Double) -> ColorScheme? {
+        luma < darkBelow ? .dark : luma > lightAbove ? .light : nil
     }
 }
 
@@ -782,8 +813,11 @@ private enum CoverAtlas {
             let sigma = r == 0 ? 0 : stripSigmaMin * pow(stripSigmaMax / stripSigmaMin, Double(r - 1) / Double(rows - 2))
             write(blurRing(ring, sigma: sigma * Double(count)), row: n + r)
         }
-        // Containment, eased around the ring a little so it doesn't switch on and off abruptly.
-        write(blurRing(held, sigma: 0.004 * Double(count)), row: n + rows)
+        // Last row: containment in red, eased around the ring a little so it doesn't switch on
+        // and off abruptly; texture in green (see `texture(of:)`).
+        let contain = blurRing(held, sigma: 0.004 * Double(count))
+        let rough = texture(of: ring)
+        write(zip(contain, rough).map { SIMD3($0.x, $1, 0) }, row: n + rows)
 
         // Hand SwiftUI 16-bit float, via Core Image, the format the shader inputs have always used.
         guard let built = ctx.makeImage() else { return nil }
@@ -794,6 +828,34 @@ private enum CoverAtlas {
     }
 
     private static let halfFloat = CIContext(options: [.workingFormat: CIFormat.RGBAh])
+
+    /// Per sample of the ring, 0…1: how far the edge there is a uniform colour with fine texture
+    /// on top (droplets, grain, a crumpled sheet's highlights), rather than real changes of colour.
+    /// Such texture should blur into the smear, not be dragged out as streaks, one per speck.
+    /// Roughness: how far the ring strays from its broad average (σ 4% of the turn, a side's
+    /// sixth). Drift: how far its local average (σ 1%) strays from that same broad average, i.e.
+    /// how much of the variation is real colour change rather than specks. Both averaged over
+    /// σ 2%. Texture where roughness is `textureRatio` × the drift or more: specks on a uniform
+    /// ground score ≈ 3.5, real edges (subjects, gradients, photos) 1.1…1.5.
+    static let textureRatio: (Float, Float) = (1.7, 2.4)
+
+    private static func texture(of ring: [SIMD3<Float>]) -> [Float] {
+        let count = Double(ring.count)
+        let local = blurRing(ring, sigma: 0.01 * count)
+        let broad = blurRing(ring, sigma: 0.04 * count)
+        func averaged(_ values: [Float]) -> [Float] {
+            blurRing(values.map { SIMD3(repeating: $0) }, sigma: 0.02 * count).map(\.x)
+        }
+        func distance(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float { ((a - b) * (a - b)).sum().squareRoot() }
+        let rough = averaged(ring.indices.map { distance(ring[$0], broad[$0]) })
+        let drift = averaged(ring.indices.map { distance(local[$0], broad[$0]) })
+        return ring.indices.map { i in
+            // + 0.003: a perfectly flat edge has neither, and its ratio means nothing (nor does
+            // blurring it change anything).
+            let t = min(max((rough[i] / (drift[i] + 0.003) - textureRatio.0) / (textureRatio.1 - textureRatio.0), 0), 1)
+            return t * t * (3 - 2 * t)
+        }
+    }
 
     /// Circular Gaussian blur of `ring` with σ in samples.
     private static func blurRing(_ ring: [SIMD3<Float>], sigma: Double) -> [SIMD3<Float>] {
@@ -842,6 +904,9 @@ private struct FoldField: View {
     @State private var coverAtlas: Image?
     /// The atlas's width in pixels, for the shader's lookups (see `atlasN` in FocusFolds.metal).
     @State private var coverAtlasWidth: Float = 1
+    /// When the atlas arrived: the hand-over (embedded cover fading in, smear pouring out) runs
+    /// from this or `coverSettledAt`, whichever is later.
+    @State private var coverAtlasAt: Date?
     /// See `FoldShape.Result.decisiveness`. 2.8 until the shape texture is measured.
     @State private var decisiveness: Float = 2.8
 
@@ -872,12 +937,13 @@ private struct FoldField: View {
                     let (mC, oC) = Self.layerC(t)
                     // With Reduce Motion the timeline is paused and wouldn't advance the fade, so
                     // the embedded cover appears at once.
-                    let coverAmount: Double = coverAtlas == nil ? 0 : coverSettledAt.map {
+                    let handover: Date? = coverAtlasAt.flatMap { ready in coverSettledAt.map { max($0, ready) } }
+                    let coverAmount: Double = handover.map {
                         paused ? 1 : min(1, max(0, context.date.timeIntervalSince($0) / 0.4))
                     } ?? 0
                     // The smear pours out of the cover over 1.2 s once it settles (ease-out), so a
                     // new cover visibly bleeds into the backdrop.
-                    let smearGrowth: Double = coverSettledAt.map {
+                    let smearGrowth: Double = handover.map {
                         let x = paused ? 1 : min(1, max(0, context.date.timeIntervalSince($0) / 1.2))
                         return 1 - (1 - x) * (1 - x) * (1 - x)
                     } ?? 0
@@ -910,7 +976,7 @@ private struct FoldField: View {
                             .float(Float(smearGrowth)),
                             .float(Float(hover)),
                             .float(coverAtlasWidth),
-                            .float(Float(level)),
+                            .float(Float(beat.level)),
                             .float(Float(beat.time)),
                             .float(Float(beat.swell))
                         ))
@@ -936,12 +1002,15 @@ private struct FoldField: View {
         }
         .task(id: coverSource.map(ObjectIdentifier.init)) {
             coverAtlas = nil
+            coverAtlasAt = nil
             guard let coverSource,
                   let made = await Task.detached(priority: .userInitiated, operation: { CoverAtlas.make(from: coverSource) }).value
             else { return }
             coverAtlasWidth = Float(made.width)
             coverAtlas = Image(decorative: made, scale: 1)
+            coverAtlasAt = Date()
         }
+        .preference(key: EmbeddedCoverReadyKey.self, value: coverAtlas != nil)
     }
 
     // Each layer maps screen coords (units of the longer side, origin at centre) to texture UV:
