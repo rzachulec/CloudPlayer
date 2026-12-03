@@ -56,6 +56,14 @@ enum CoverFringe {
     /// of the side), full at the border, fading out over `edgeBand` of the side.
     static let edgeSigma = 0.012
     static let edgeBand = 0.07
+    /// Where the cover's edge is texture (see `texture(of:)`), the smear leaves it already blurred
+    /// by `texturedSigma` of the side (FocusFolds.metal's 0.035), so the cover blurs to match at its
+    /// border, easing back to sharp over `texturedBand` of the side, and the blur carries on into
+    /// the cover rather than starting at its edge.
+    static let texturedSigma = 0.035
+    static let texturedBand: Float = 0.12
+    /// The subject takes that blur only this close to the border (fraction of the side).
+    static let texturedSubjectBand: Float = 0.025
     /// Intrusion (see `intrusion(of:text:)`): text share over which the blur fades out, and photo-ness
     /// over which it fades in.
     static let textRange = (0.03, 0.12)
@@ -107,12 +115,13 @@ enum CoverFringe {
         // the background-only blurs.
         let core = remap(blur(subject, sigma: 0.002 * Double(n), in: rect), scale: 2.5, bias: 0).cropped(to: rect)
 
-        // A designed cover stays crisp, edges and all.
+        // A designed cover stays crisp, edges and all (bar a textured border, below).
+        let text = textMask(words, side: n)
         var out = sharp
         if k > 0.02 {
-            out = soften(sharp, core: core, subject: subject, text: textMask(words, side: n),
-                         k: k, side: n)
+            out = soften(sharp, core: core, subject: subject, text: text, k: k, side: n)
         }
+        out = blurTexturedBorder(out, core: core, text: text, side: n)
 
         let space = CGColorSpace(name: CGColorSpace.extendedSRGB)
         func make(_ image: CIImage) -> CGImage? {
@@ -441,6 +450,127 @@ enum CoverFringe {
         }
         let shapes = boxes.reduce(CIImage(color: .black).cropped(to: rect)) { $1.composited(over: $0) }
         return blur(shapes, sigma: 0.004 * Double(n), in: rect)
+    }
+
+    // MARK: Edge texture
+
+    /// The outermost ring of the cover by angle, `n` − 2 samples, as the shader's `turn` runs
+    /// (atan2 from −π, y down): each sample is where the ray from the centre meets the square,
+    /// as the pixels 1…3 in from the border (skipping JPEG ringing on the outermost one), to be
+    /// averaged.
+    static func ringPoints(side n: Int) -> [[(Int, Int)]] {
+        let count = n - 2
+        let last = Double(n - 1)
+        return (0..<count).map { k in
+            let a = 2 * Double.pi * Double(k) / Double(count) - Double.pi
+            let (dx, dy) = (cos(a), sin(a))
+            let m = max(abs(dx), abs(dy))
+            let (ex, ey) = (dx / m, dy / m)                     // on the square's border, −1…1
+            return (1...3).map { inset in
+                (Int(((ex + 1) / 2 * last - ex * Double(inset)).rounded()),
+                 Int(((ey + 1) / 2 * last - ey * Double(inset)).rounded()))
+            }
+        }
+    }
+
+    /// Per sample of the ring, 0…1: how far the edge there is a uniform colour with fine texture
+    /// on top (droplets, grain, a crumpled sheet's highlights), rather than real changes of colour.
+    /// Such texture should blur into the smear, not be dragged out as streaks, one per speck.
+    /// Roughness: how far the ring strays from its broad average (σ 4% of the turn, a side's
+    /// sixth). Drift: how far its local average (σ 1%) strays from that same broad average, i.e.
+    /// how much of the variation is real colour change rather than specks. Both averaged over
+    /// σ 2%. Texture where roughness is `textureRatio` × the drift or more: specks on a uniform
+    /// ground score ≈ 3.5, real edges (subjects, gradients, photos) 1.1…1.5.
+    /// Also texture, whatever the ratio, where the edge is low-contrast: roughness under
+    /// `textureContrast` (curtain folds, grain on a painted ground, ≈ 0.02…0.05). Such variation
+    /// is real colour change at a fold's scale, so the ratio misses it, yet dragged out it only
+    /// draws pinstripes; blurred it keeps its colour. Subjects crossing the border run 0.09…0.25.
+    static let textureRatio: (Float, Float) = (1.7, 2.4)
+    static let textureContrast: (Float, Float) = (0.045, 0.075)
+
+    static func texture(of ring: [SIMD3<Float>]) -> [Float] {
+        let count = Double(ring.count)
+        let local = blurRing(ring, sigma: 0.01 * count)
+        let broad = blurRing(ring, sigma: 0.04 * count)
+        func averaged(_ values: [Float]) -> [Float] {
+            blurRing(values.map { SIMD3(repeating: $0) }, sigma: 0.02 * count).map(\.x)
+        }
+        func distance(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float { ((a - b) * (a - b)).sum().squareRoot() }
+        let rough = averaged(ring.indices.map { distance(ring[$0], broad[$0]) })
+        let drift = averaged(ring.indices.map { distance(local[$0], broad[$0]) })
+        return ring.indices.map { i in
+            // + 0.003: a perfectly flat edge has neither, and its ratio means nothing (nor does
+            // blurring it change anything).
+            let specks = smoothstep(textureRatio.0, textureRatio.1, rough[i] / (drift[i] + 0.003))
+            let faint = 1 - smoothstep(textureContrast.0, textureContrast.1, rough[i])
+            return max(specks, faint)
+        }
+    }
+
+    /// Circular Gaussian blur of `ring` with σ in samples.
+    static func blurRing(_ ring: [SIMD3<Float>], sigma: Double) -> [SIMD3<Float>] {
+        guard sigma >= 0.3 else { return ring }
+        let count = ring.count
+        let radius = min(Int((sigma * 3).rounded(.up)), count / 2)
+        let weights = (-radius...radius).map { Float(exp(-0.5 * Double($0 * $0) / (sigma * sigma))) }
+        let total = weights.reduce(0, +)
+        return (0..<count).map { i in
+            var acc = SIMD3<Float>.zero
+            for (j, w) in weights.enumerated() {
+                acc += ring[(i + j - radius + count * 2) % count] * w
+            }
+            return acc / total
+        }
+    }
+
+    /// `cover` blurred towards the border where its edge is texture (see `texturedSigma`), by
+    /// angle around the centre as the smear runs. The subject takes a plain blur, the background
+    /// blurs over background only (as in `soften`).
+    private static func blurTexturedBorder(_ cover: CIImage, core: CIImage, text: CIImage, side n: Int) -> CIImage {
+        let rect = cover.extent
+        var px = [Float](repeating: 0, count: n * n * 4)
+        // In extended sRGB, as the atlas samples its ring, so the scores match.
+        context.render(cover, toBitmap: &px, rowBytes: n * 16, bounds: rect, format: .RGBAf,
+                       colorSpace: CGColorSpace(name: CGColorSpace.extendedSRGB))
+        let ring = ringPoints(side: n).map { points in
+            points.reduce(SIMD3<Float>.zero) { acc, p in
+                let i = (p.1 * n + p.0) * 4
+                return acc + SIMD3(px[i], px[i + 1], px[i + 2])
+            } / Float(points.count)
+        }
+        let textured = texture(of: ring)
+        guard textured.contains(where: { $0 > 0.02 }) else { return cover }
+
+        // The amount: the texture score at this pixel's angle (the same angle convention as the
+        // ring, y down in both bitmaps), full at the border, easing out over `texturedBand`.
+        let m = 256, count = ring.count
+        var values = [Float](repeating: 0, count: m * m)
+        for y in 0..<m {
+            for x in 0..<m {
+                let u = (Float(x) + 0.5) / Float(m), v = (Float(y) + 0.5) / Float(m)
+                let e = min(min(u, 1 - u), min(v, 1 - v))
+                guard e < texturedBand else { continue }
+                let a = Double(atan2(v - 0.5, u - 0.5))
+                let k = Int(((a + .pi) / (2 * .pi) * Double(count)).rounded()) % count
+                values[y * m + x] = textured[k] * (1 - smoothstep(0, texturedBand, e))
+            }
+        }
+        // The subject stays sharp (a hand near a curtain edge), except right at the border where
+        // it runs into the smear; text stays sharp everywhere.
+        let shielded = core.applyingFilter("CIMultiplyCompositing", parameters: [
+            kCIInputBackgroundImageKey: borderBand(side: n, width: Double(texturedSubjectBand)).applyingFilter("CIColorInvert"),
+        ]).applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: text])
+        let amount = upscaled(values, from: m, to: n)
+            .applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: shielded.applyingFilter("CIColorInvert")])
+
+        let sigma = texturedSigma * Double(n)
+        let blurred = blur(cover, sigma: sigma, in: rect).applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: groundBlur(cover, ground: core.applyingFilter("CIColorInvert"), sigma: sigma, in: rect),
+            kCIInputMaskImageKey: core,
+        ])
+        return blurred.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: cover, kCIInputMaskImageKey: amount,
+        ]).cropped(to: rect)
     }
 
     // MARK: Subject
