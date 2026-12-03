@@ -263,9 +263,10 @@ float rayToRoundedRect(float2 u, float2 h, float r) {
             float x2 = d / (0.12 * W * ragged);
             x2 *= x2;
             float sigma = 0.08 * x2 / (x2 + 1.0);                       // fraction of the side
-            // Where the edge is a uniform colour with fine texture on top (droplets, grain), the
-            // blur starts at 3.5% of the side right at the border and the smear starts from that,
-            // not the edge pixel: the texture blurs in instead of each speck streaking out.
+            // Where the edge is a uniform colour with fine texture on top (droplets, grain), or
+            // only faint variation (curtain folds), the blur starts at 3.5% of the side right at
+            // the border and the smear starts from that, not the edge pixel: the texture blurs in
+            // instead of each speck or fold streaking out.
             float textured = edgeTexture(cover, s, turn, atlasN);
             sigma = max(sigma, 0.035 * textured);
             float3 c = edgeStrip(cover, s, turn, sigma * 0.25, atlasN);  // side → full turn

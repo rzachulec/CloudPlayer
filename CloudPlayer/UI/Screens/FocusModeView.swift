@@ -781,16 +781,9 @@ private enum CoverAtlas {
         let count = n - 2
         var ring = [SIMD3<Float>](repeating: .zero, count: count)
         var held = [SIMD3<Float>](repeating: .zero, count: count)
-        let last = Double(n - 1)
-        for k in 0..<count {
-            let a = 2 * Double.pi * Double(k) / Double(count) - Double.pi
-            let (dx, dy) = (cos(a), sin(a))
-            let m = max(abs(dx), abs(dy))
-            let (ex, ey) = (dx / m, dy / m)                     // on the square's border, −1…1
+        for (k, points) in CoverFringe.ringPoints(side: n).enumerated() {
             var acc = SIMD3<Float>.zero, hold: Float = 0
-            for inset in 1...3 {
-                let x = Int(((ex + 1) / 2 * last - ex * Double(inset)).rounded())
-                let y = Int(((ey + 1) / 2 * last - ey * Double(inset)).rounded())
+            for (x, y) in points {
                 acc += pixel(x, y)
                 if let contained { hold += contained[index(x, y)] }
             }
@@ -811,12 +804,12 @@ private enum CoverAtlas {
         // Each strip row: the ring blurred around the circle (Gaussian, wrapping).
         for r in 0..<rows {
             let sigma = r == 0 ? 0 : stripSigmaMin * pow(stripSigmaMax / stripSigmaMin, Double(r - 1) / Double(rows - 2))
-            write(blurRing(ring, sigma: sigma * Double(count)), row: n + r)
+            write(CoverFringe.blurRing(ring, sigma: sigma * Double(count)), row: n + r)
         }
         // Last row: containment in red, eased around the ring a little so it doesn't switch on
-        // and off abruptly; texture in green (see `texture(of:)`).
-        let contain = blurRing(held, sigma: 0.004 * Double(count))
-        let rough = texture(of: ring)
+        // and off abruptly; texture in green (see `CoverFringe.texture(of:)`).
+        let contain = CoverFringe.blurRing(held, sigma: 0.004 * Double(count))
+        let rough = CoverFringe.texture(of: ring)
         write(zip(contain, rough).map { SIMD3($0.x, $1, 0) }, row: n + rows)
 
         // Hand SwiftUI 16-bit float, via Core Image, the format the shader inputs have always used.
@@ -828,50 +821,6 @@ private enum CoverAtlas {
     }
 
     private static let halfFloat = CIContext(options: [.workingFormat: CIFormat.RGBAh])
-
-    /// Per sample of the ring, 0…1: how far the edge there is a uniform colour with fine texture
-    /// on top (droplets, grain, a crumpled sheet's highlights), rather than real changes of colour.
-    /// Such texture should blur into the smear, not be dragged out as streaks, one per speck.
-    /// Roughness: how far the ring strays from its broad average (σ 4% of the turn, a side's
-    /// sixth). Drift: how far its local average (σ 1%) strays from that same broad average, i.e.
-    /// how much of the variation is real colour change rather than specks. Both averaged over
-    /// σ 2%. Texture where roughness is `textureRatio` × the drift or more: specks on a uniform
-    /// ground score ≈ 3.5, real edges (subjects, gradients, photos) 1.1…1.5.
-    static let textureRatio: (Float, Float) = (1.7, 2.4)
-
-    private static func texture(of ring: [SIMD3<Float>]) -> [Float] {
-        let count = Double(ring.count)
-        let local = blurRing(ring, sigma: 0.01 * count)
-        let broad = blurRing(ring, sigma: 0.04 * count)
-        func averaged(_ values: [Float]) -> [Float] {
-            blurRing(values.map { SIMD3(repeating: $0) }, sigma: 0.02 * count).map(\.x)
-        }
-        func distance(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float { ((a - b) * (a - b)).sum().squareRoot() }
-        let rough = averaged(ring.indices.map { distance(ring[$0], broad[$0]) })
-        let drift = averaged(ring.indices.map { distance(local[$0], broad[$0]) })
-        return ring.indices.map { i in
-            // + 0.003: a perfectly flat edge has neither, and its ratio means nothing (nor does
-            // blurring it change anything).
-            let t = min(max((rough[i] / (drift[i] + 0.003) - textureRatio.0) / (textureRatio.1 - textureRatio.0), 0), 1)
-            return t * t * (3 - 2 * t)
-        }
-    }
-
-    /// Circular Gaussian blur of `ring` with σ in samples.
-    private static func blurRing(_ ring: [SIMD3<Float>], sigma: Double) -> [SIMD3<Float>] {
-        guard sigma >= 0.3 else { return ring }
-        let count = ring.count
-        let radius = min(Int((sigma * 3).rounded(.up)), count / 2)
-        let weights = (-radius...radius).map { Float(exp(-0.5 * Double($0 * $0) / (sigma * sigma))) }
-        let total = weights.reduce(0, +)
-        return (0..<count).map { i in
-            var acc = SIMD3<Float>.zero
-            for (j, w) in weights.enumerated() {
-                acc += ring[(i + j - radius + count * 2) % count] * w
-            }
-            return acc / total
-        }
-    }
 }
 
 /// Drives the `focusFolds` Metal shader (FocusFolds.metal). The three layers' motion is computed
