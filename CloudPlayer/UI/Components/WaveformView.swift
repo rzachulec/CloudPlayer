@@ -97,3 +97,16 @@ struct WaveformView: View {
         }
     }
 }
+
+#if DEBUG
+#Preview {
+    VStack(spacing: 18) {
+        WaveformView(url: PreviewData.track.waveformURL, progress: 0.35, isActive: true, height: 48)
+        WaveformView(url: PreviewData.longTrack.waveformURL, progress: 0, isActive: false)
+        // While the waveform loads, or when a track has none.
+        WaveformView(url: nil, progress: 0.6, isActive: true)
+    }
+    .padding(20)
+    .frame(width: 560)
+}
+#endif

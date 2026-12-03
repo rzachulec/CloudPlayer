@@ -508,3 +508,11 @@ struct ProfileView: View {
         if let fl = try? await followersTask { followerUsers = fl.collection }
     }
 }
+
+#if DEBUG
+/// The header comes from the user passed in; their tracks and playlists load from the account.
+#Preview(traits: .fixedLayout(width: 960, height: 720)) {
+    @Previewable @State var app = AppController.preview()
+    ProfileView(user: PreviewData.artist, app: app)
+}
+#endif

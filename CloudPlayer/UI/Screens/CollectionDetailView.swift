@@ -323,3 +323,10 @@ struct CollectionDetailView: View {
         return "\(max(mins, 1)) min"
     }
 }
+
+#if DEBUG
+#Preview(traits: .fixedLayout(width: 960, height: 720)) {
+    @Previewable @State var app = AppController.preview()
+    CollectionDetailView(playlist: PreviewData.playlist, app: app)
+}
+#endif

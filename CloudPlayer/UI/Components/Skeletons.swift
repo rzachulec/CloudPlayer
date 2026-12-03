@@ -92,3 +92,21 @@ struct TileGridSkeleton: View {
         }
     }
 }
+
+#if DEBUG
+#Preview("Track rows") {
+    VStack(spacing: 6) {
+        ForEach(0..<4, id: \.self) { _ in TrackRowSkeleton() }
+        Divider()
+        ForEach(0..<2, id: \.self) { _ in TrackRowSkeleton(waveformMode: true) }
+    }
+    .padding(20)
+    .frame(width: 640)
+}
+
+#Preview("Tile grid") {
+    TileGridSkeleton()
+        .padding(20)
+        .frame(width: 760, height: 520)
+}
+#endif
