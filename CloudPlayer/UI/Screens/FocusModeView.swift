@@ -1005,3 +1005,23 @@ private struct FoldField: View {
         )
     }
 }
+
+#if DEBUG
+#Preview("Focus Mode", traits: .fixedLayout(width: 1100, height: 720)) {
+    @Previewable @State var app: AppController = {
+        let app = AppController.preview()
+        app.enterFocusMode()
+        return app
+    }()
+    FocusModeView(app: app)
+}
+
+#Preview("Focus Mode, line-art cover", traits: .fixedLayout(width: 1100, height: 720)) {
+    @Previewable @State var app: AppController = {
+        let app = AppController.preview(nowPlaying: PreviewData.lineArtTrack)
+        app.enterFocusMode()
+        return app
+    }()
+    FocusModeView(app: app)
+}
+#endif

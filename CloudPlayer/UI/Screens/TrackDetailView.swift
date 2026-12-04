@@ -600,3 +600,24 @@ private struct WaveformCommentsStrip: View {
         }
     }
 }
+
+#if DEBUG
+/// Comments and related tracks load from the account, so the canvas shows them loading.
+#Preview("Track", traits: .fixedLayout(width: 960, height: 720)) {
+    @Previewable @State var app = AppController.preview()
+    TrackDetailView(track: PreviewData.track, app: app)
+}
+
+#Preview("Comments on the waveform") {
+    WaveformCommentsStrip(
+        comments: PreviewData.comments,
+        duration: PreviewData.track.durationSeconds,
+        currentTime: 95,
+        isPlaying: true,
+        onSelectTimestamp: { _ in },
+        onSelectUser: { _ in }
+    )
+    .padding(20)
+    .frame(width: 720)
+}
+#endif

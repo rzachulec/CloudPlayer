@@ -298,3 +298,38 @@ func formatCompactCount(_ n: Int) -> String {
     if n >= 1_000 { return String(format: "%.1fK", Double(n) / 1_000) }
     return "\(n)"
 }
+
+#if DEBUG
+#Preview("Rows") {
+    @Previewable @State var app = AppController.preview()
+    VStack(spacing: 2) {
+        ForEach(PreviewData.tracks.prefix(4)) { track in
+            NativeTrackRow(track: track, app: app) {}
+        }
+    }
+    .padding(20)
+    .frame(width: 720)
+}
+
+#Preview("Waveform rows") {
+    @Previewable @State var app = AppController.preview()
+    VStack(spacing: 6) {
+        ForEach(PreviewData.tracks.prefix(3)) { track in
+            NativeTrackRow(track: track, app: app, mode: .waveform) {}
+        }
+    }
+    .padding(20)
+    .frame(width: 720)
+}
+
+#Preview("Tiles") {
+    @Previewable @State var app = AppController.preview()
+    LazyVGrid(columns: [GridItem(.adaptive(minimum: 165, maximum: 220), spacing: 18)], spacing: 18) {
+        ForEach(PreviewData.tracks) { track in
+            NativeMediaTile(track: track, app: app) {}
+        }
+    }
+    .padding(20)
+    .frame(width: 800)
+}
+#endif

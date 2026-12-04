@@ -475,3 +475,24 @@ private struct NativeToastGlass: ViewModifier {
         }
     }
 }
+
+#if DEBUG
+/// The main window as when signed in (the root itself shows the WebKit sign-in while signed out).
+/// Pages that load from the account show their loading or error state.
+#Preview("Main window", traits: .fixedLayout(width: 1180, height: 760)) {
+    @Previewable @State var app = AppController.preview()
+    NativeMainShell(app: app, onMini: {}, onSignOut: {})
+}
+
+#Preview("Toast") {
+    NativeToastView(toast: NativeToast(text: "Added to Late Train Home", artworkURL: PreviewData.track.artworkURL),
+                    dismiss: {}, setHeld: { _ in })
+        .padding(30)
+}
+
+#Preview("Update toast") {
+    @Previewable @State var app = AppController.preview(nowPlaying: nil)
+    UpdateToastView(updater: app.updater, update: PreviewData.update)
+        .padding(30)
+}
+#endif

@@ -604,3 +604,56 @@ extension Label where Title == Text, Icon == Image {
         if active { labelStyle(.iconOnly) } else { self }
     }
 }
+
+#if DEBUG
+private enum PreviewMode: String, CaseIterable, Identifiable {
+    case tiles = "Tiles", compact = "Compact", waveform = "Waveform"
+    var id: Self { self }
+}
+
+#Preview("Icon buttons") {
+    HStack(spacing: 12) {
+        IconButton(symbol: "shuffle", help: "Shuffle") {}
+        IconButton(symbol: "repeat", active: true, help: "Repeat") {}
+        IconButton(symbol: "heart.fill", size: 16, active: true, help: "Like") {}
+        NativeShareButton(url: PreviewData.track.permalinkURL!)
+        NativeShareButton(url: PreviewData.track.permalinkURL!, iconOnly: true)
+    }
+    .padding(24)
+}
+
+#Preview("Filter and pickers") {
+    @Previewable @State var filter = ""
+    @Previewable @State var mode = PreviewMode.compact
+    VStack(alignment: .leading, spacing: 16) {
+        LiquidFilterField(text: $filter, prompt: "Filter Likes", width: 180)
+        LiquidSegmentedPicker(options: PreviewMode.allCases, selection: $mode, title: \.rawValue)
+        LiquidSegmentedPicker(options: PreviewMode.allCases, selection: $mode, title: \.rawValue, compact: true)
+        LiquidIconPicker(options: PreviewMode.allCases, selection: $mode, symbol: { mode in
+            switch mode {
+            case .tiles: "square.grid.2x2"
+            case .compact: "list.bullet"
+            case .waveform: "waveform"
+            }
+        }, label: \.rawValue)
+    }
+    .padding(24)
+}
+
+#Preview("Horizontal shelf") {
+    LiquidHorizontalScroll {
+        HStack(spacing: 14) {
+            ForEach(PreviewData.tracks) { track in
+                CachedArtwork(url: track.artworkURL, size: 140, cornerRadius: 10)
+            }
+        }
+        .padding(.horizontal, 20)
+    }
+    .frame(width: 520, height: 180)
+}
+
+#Preview("Banner wash") {
+    CachedArtwork(url: PreviewData.playlist.artworkURL, size: 320, cornerRadius: 0)
+        .overlay(BannerWash(top: 0.32, bottom: 0.68))
+}
+#endif
