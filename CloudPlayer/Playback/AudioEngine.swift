@@ -13,7 +13,10 @@ enum TrackTransitionDirection: Equatable, Sendable {
 @Observable
 final class AudioEngine {
     private(set) var queue = PlaybackQueue() {
-        didSet { onStateChanged?() }
+        didSet {
+            onStateChanged?()
+            loadDetailsAhead()
+        }
     }
     private(set) var currentTrack: SCTrack?
     private(set) var lastTransitionDirection: TrackTransitionDirection = .next
@@ -50,6 +53,10 @@ final class AudioEngine {
     private var timeControlObservation: NSKeyValueObservation?
     private var loadTask: Task<Void, Never>?
     private var relatedTask: Task<Void, Never>?
+    /// Loads details for the context's next tracks (see `loadDetailsAhead`).
+    private var detailsTask: Task<Void, Never>?
+    /// How many of the context's next tracks to keep loaded.
+    static let detailsWindow = 50
     private var preloadedTrackID: Int?
     private var isScrubbing = false
     /// A seek requested while a new track's stream is still resolving; applied once its item loads.
@@ -127,18 +134,29 @@ final class AudioEngine {
     // MARK: - Playback Commands
 
     func play(track: SCTrack, inContext context: [SCTrack] = [], contextTitle: String? = nil) {
+        play(track: track, inContextIDs: context.map(\.id), details: context, contextTitle: contextTitle)
+    }
+
+    /// Plays `track` within a context given as IDs (every like, say), with the details at hand;
+    /// the rest load as playback nears them.
+    func play(track: SCTrack, inContextIDs context: [Int], details: [SCTrack], contextTitle: String? = nil) {
         if currentTrack?.id == track.id {
             // Includes a restored session whose stream hasn't been loaded yet: resume, don't restart.
             togglePlayPause()
             return
         }
-        queue.play(track: track, inContext: context, contextTitle: contextTitle)
+        queue.play(track: track, inContextIDs: context, details: details, contextTitle: contextTitle)
         lastTransitionDirection = .next
         startTrack(track)
     }
 
     func playShuffled(tracks: [SCTrack], contextTitle: String? = nil) {
-        queue.playShuffled(tracks: tracks, contextTitle: contextTitle)
+        playShuffled(ids: tracks.map(\.id), details: tracks, contextTitle: contextTitle)
+    }
+
+    /// Shuffles a context given as IDs, opening with one whose details are at hand.
+    func playShuffled(ids: [Int], details: [SCTrack], contextTitle: String? = nil) {
+        queue.playShuffled(ids: ids, details: details, contextTitle: contextTitle)
         if let track = queue.current {
             startTrack(track)
         }
@@ -172,6 +190,30 @@ final class AudioEngine {
     }
 
     func next(manual: Bool = true) {
+        // The next context track isn't loaded yet (playback outran loading, or a fresh Repeat All
+        // round): load it, then go on. A track that turns out not to exist leaves the queue, so
+        // this ends.
+        if !(manual == false && queue.repeatMode == .one), queue.nextContextIDNeedingDetails != nil {
+            detailsTask?.cancel()
+            detailsTask = Task { [weak self] in
+                guard let self else { return }
+                let wanted = self.queue.idsNeedingDetails(window: Self.detailsWindow)
+                do {
+                    let fetched = try await self.api.fetchTracks(ids: wanted)
+                    guard !Task.isCancelled else { return }
+                    self.detailsTask = nil
+                    self.queue.addDetails(fetched, requested: wanted)
+                    self.next(manual: manual)
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self.detailsTask = nil
+                    self.logger.error("Loading the next tracks failed: \(error.localizedDescription, privacy: .public)")
+                    self.errorMessage = error.localizedDescription
+                    self.pause()
+                }
+            }
+            return
+        }
         if let nextTrack = queue.advance(manual: manual) {
             if nextTrack.id == currentTrack?.id && !manual {
                 seek(seconds: 0)
@@ -388,10 +430,28 @@ final class AudioEngine {
         }
     }
 
+    /// Keeps the next `detailsWindow` context tracks loaded, a batch at a time, so the queue can
+    /// show them and playback never waits. Runs after every queue change; one batch in flight.
+    private func loadDetailsAhead() {
+        guard detailsTask == nil else { return }
+        let wanted = queue.idsNeedingDetails(window: Self.detailsWindow)
+        guard !wanted.isEmpty else { return }
+        detailsTask = Task { [weak self] in
+            guard let self else { return }
+            let fetched = try? await self.api.fetchTracks(ids: wanted)
+            guard !Task.isCancelled else { return }
+            self.detailsTask = nil
+            // On failure, try again at the next queue change (a track starting, say), not in a loop.
+            if let fetched {
+                self.queue.addDetails(fetched, requested: wanted)
+            }
+        }
+    }
+
     private func ensureAutoplayPopulatedIfNeeded(for track: SCTrack) {
         guard queue.autoplayEnabled,
               queue.userUpNext.isEmpty,
-              queue.contextQueue.isEmpty,
+              queue.contextIDs.isEmpty,
               queue.autoplayQueue.isEmpty else { return }
         relatedTask?.cancel()
         relatedTask = Task { [weak self] in

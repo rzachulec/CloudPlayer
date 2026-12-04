@@ -97,6 +97,13 @@ struct QueueDrawerView: View {
                     selection = []
                     app.audio.moveQueued(in: section, fromOffsets: source, toOffset: destination)
                 }
+                // The context is held as IDs and only its next tracks are loaded: count the rest.
+                if section == .context, app.audio.queue.contextIDs.count > shown {
+                    Text("\(app.audio.queue.contextIDs.count - shown) more")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .selectionDisabled()
+                }
             }
         }
     }
