@@ -93,6 +93,35 @@ struct LikesView: View {
 
     private let tileColumns = [GridItem(.adaptive(minimum: 165, maximum: 220), spacing: 18)]
 
+    /// Every like's ID, newest first, without those unliked this session: what Play and Shuffle
+    /// hand the queue when the list isn't filtered, so they cover all of Likes however much of it
+    /// this screen has loaded. Nil until the IDs have loaded (the loaded tracks stand in).
+    private var allLikeIDs: [Int]? {
+        let order = app.library.likedTrackOrder
+        guard filterText.isEmpty, !order.isEmpty else { return nil }
+        let removed = app.library.unlikedTrackIDs
+        return removed.isEmpty ? order : order.filter { !removed.contains($0) }
+    }
+
+    /// Plays `track` and the rest of the list: all of Likes in like order when unfiltered and so
+    /// sorted (details load as playback nears them), else the tracks as shown.
+    private func play(_ track: SCTrack) {
+        if sortOrder == .recentlyLiked, let ids = allLikeIDs, ids.contains(track.id) {
+            app.audio.play(track: track, inContextIDs: ids, details: tracks, contextTitle: "Likes")
+        } else {
+            app.audio.play(track: track, inContext: filteredTracks, contextTitle: "Likes")
+        }
+    }
+
+    /// Shuffles all of Likes when unfiltered (in any sort: a shuffle has no order), else what's shown.
+    private func shuffleAll() {
+        if let ids = allLikeIDs {
+            app.audio.playShuffled(ids: ids, details: tracks, contextTitle: "Likes")
+        } else {
+            app.audio.playShuffled(tracks: filteredTracks, contextTitle: "Likes")
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -105,7 +134,9 @@ struct LikesView: View {
         }
         .background(Color(nsColor: .textBackgroundColor))
         .task(id: app.currentUser?.id) {
+            async let ids: Void = app.library.refreshLikedTrackOrder()
             await loadStaleWhileRevalidate()
+            await ids
         }
     }
 
@@ -171,7 +202,7 @@ struct LikesView: View {
             if !filteredTracks.isEmpty {
                 Button {
                     if let first = filteredTracks.first {
-                        app.audio.play(track: first, inContext: filteredTracks, contextTitle: "Likes")
+                        play(first)
                     }
                 } label: {
                     Label("Play", systemImage: "play.fill")
@@ -181,7 +212,7 @@ struct LikesView: View {
                 .help("Play")
 
                 Button {
-                    app.audio.playShuffled(tracks: filteredTracks, contextTitle: "Likes")
+                    shuffleAll()
                 } label: {
                     Label("Shuffle", systemImage: "shuffle")
                         .iconOnly(compact)
@@ -229,7 +260,7 @@ struct LikesView: View {
                 LazyVGrid(columns: tileColumns, spacing: 20) {
                     ForEach(filteredTracks) { track in
                         NativeMediaTile(track: track, app: app) {
-                            app.audio.play(track: track, inContext: filteredTracks, contextTitle: "Likes")
+                            play(track)
                         }
                         .onAppear {
                             maybeLoadMore(currentTrack: track)
@@ -244,7 +275,7 @@ struct LikesView: View {
                             app: app,
                             mode: viewMode,
                             onPlay: {
-                                app.audio.play(track: track, inContext: filteredTracks, contextTitle: "Likes")
+                                play(track)
                             },
                             onArtistTap: { user in
                                 app.router.navigate(to: .user(user))

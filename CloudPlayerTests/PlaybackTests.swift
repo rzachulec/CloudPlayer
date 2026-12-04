@@ -125,6 +125,138 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(q.advance(manual: true)?.id, 2)
     }
 
+    func testShuffleOnMidContextIncludesTracksAboveTheStart() {
+        var q = PlaybackQueue()
+        let list = (1...10).map(track)
+        q.play(track: list[4], inContext: list, contextTitle: "Likes") // started from 5
+        q.toggleShuffle()
+        XCTAssertEqual(Set(q.contextQueue.map(\.id)), Set([1, 2, 3, 4, 6, 7, 8, 9, 10]))
+        XCTAssertEqual(q.contextQueue.count, 9)
+        // Off again: continues after the current track, in order.
+        q.toggleShuffle()
+        XCTAssertEqual(q.contextQueue.map(\.id), [6, 7, 8, 9, 10])
+    }
+
+    func testShuffleOnLeavesOutPlayedRemovedAndQueuedTracks() {
+        var q = PlaybackQueue()
+        let list = (1...8).map(track)
+        q.play(track: list[2], inContext: list) // started from 3; context [4, 5, 6, 7, 8]
+        q.remove([slot(.context, 0)])                       // 4 removed
+        q.moveToUpNext([slot(.context, 0)], atFront: true)  // 5 queued
+        q.toggleShuffle()
+        XCTAssertEqual(Set(q.contextQueue.map(\.id)), Set([1, 2, 6, 7, 8]))
+
+        _ = q.advance(manual: true)                          // plays 5 from Queued
+        let played = q.advance(manual: true)!.id            // plays one from the shuffle
+        q.toggleShuffle()
+        q.toggleShuffle()
+        XCTAssertEqual(Set(q.contextQueue.map(\.id)), Set([1, 2, 6, 7, 8]).subtracting([played]))
+    }
+
+    func testPlayingWithShuffleOnShufflesTheWholeContext() {
+        var q = PlaybackQueue()
+        let list = (1...6).map(track)
+        q.play(track: list[0], inContext: list)
+        q.toggleShuffle()
+        q.play(track: list[3], inContext: list) // shuffle stays on
+        XCTAssertEqual(Set(q.contextQueue.map(\.id)), Set([1, 2, 3, 5, 6]))
+    }
+
+    func testShuffleOverIDsOpensWithALoadedTrackAndCoversEveryID() {
+        var q = PlaybackQueue()
+        let loaded = (1...5).map(track)
+        q.playShuffled(ids: Array(1...2_000), details: loaded, contextTitle: "Likes")
+        XCTAssertTrue((1...5).contains(q.current!.id), "opens with a track it can show")
+        XCTAssertEqual(Set(q.contextIDs + [q.current!.id]), Set(1...2_000))
+        XCTAssertEqual(q.contextIDs.count, 1_999)
+        XCTAssertEqual(q.upcomingCount, 1_999)
+        // Only loaded tracks show: the run of loaded IDs at the front.
+        XCTAssertTrue(q.contextQueue.allSatisfy { (1...5).contains($0.id) })
+
+        var none = PlaybackQueue()
+        none.playShuffled(ids: [7, 8], details: [])
+        XCTAssertNil(none.current, "nothing to open with")
+    }
+
+    func testDetailsLoadAheadAndAdvanceWaitsForThem() {
+        var q = PlaybackQueue()
+        q.play(track: track(1), inContextIDs: [1, 2, 3, 4], details: [track(1)])
+        XCTAssertEqual(q.idsNeedingDetails(window: 2), [2, 3])
+        XCTAssertEqual(q.nextContextIDNeedingDetails, 2)
+        XCTAssertNil(q.advance(manual: true), "won't move onto a track it can't show")
+        XCTAssertEqual(q.current?.id, 1)
+        XCTAssertTrue(q.history.isEmpty)
+
+        // 3 no longer exists: it comes back without it and leaves the queue.
+        q.addDetails([track(2), track(4)], requested: [2, 3, 4])
+        XCTAssertEqual(q.contextIDs, [2, 4])
+        XCTAssertNil(q.nextContextIDNeedingDetails)
+        XCTAssertEqual(q.advance(manual: true)?.id, 2)
+        XCTAssertEqual(q.advance(manual: true)?.id, 4)
+        XCTAssertNil(q.advance(manual: true))
+    }
+
+    func testQueuedTracksPlayWhileContextDetailsLoad() {
+        var q = PlaybackQueue()
+        q.play(track: track(1), inContextIDs: [1, 2], details: [track(1)])
+        q.enqueueNext(track(90))
+        XCTAssertNil(q.nextContextIDNeedingDetails, "Queued plays first")
+        XCTAssertEqual(q.advance(manual: true)?.id, 90)
+    }
+
+    func testDetailsOnlyKeptForTheContext() {
+        var q = PlaybackQueue()
+        q.play(track: track(1), inContextIDs: [1, 2], details: (1...3).map(track))
+        q.addDetails([], requested: [])
+        XCTAssertEqual(Set(q.details.keys), [1, 2], "3 isn't in the context")
+    }
+
+    func testSnapshotKeepsEveryIDButFewDetails() throws {
+        var q = PlaybackQueue()
+        q.playShuffled(ids: Array(1...5_000), details: (1...300).map(track), contextTitle: "Likes")
+        let data = try JSONEncoder().encode(q.snapshot)
+        let decoded = try JSONDecoder().decode(PlaybackQueue.Snapshot.self, from: data)
+        let restored = PlaybackQueue(snapshot: decoded, autoplayEnabled: true)
+        XCTAssertEqual(restored.contextIDs, q.contextIDs)
+        XCTAssertEqual(restored.contextIDs.count, 4_999)
+        XCTAssertLessThanOrEqual(decoded.fullContextSnapshot.count, PlaybackQueue.snapshotContextLimit)
+        XCTAssertLessThan(data.count, 200_000)
+    }
+
+    func testOldSnapshotWithoutIDsStillRestores() throws {
+        // As saved by earlier versions: tracks only.
+        let json = """
+        {"history": [], "current": {"id": 1, "title": "One", "duration": 1000},
+         "userUpNext": [], "autoplayQueue": [], "shuffle": false, "repeatMode": "none",
+         "contextQueue": [{"id": 2, "title": "Two", "duration": 1000}, {"id": 3, "title": "Three", "duration": 1000}],
+         "unshuffledContext": [{"id": 2, "title": "Two", "duration": 1000}, {"id": 3, "title": "Three", "duration": 1000}],
+         "fullContextSnapshot": [{"id": 1, "title": "One", "duration": 1000}, {"id": 2, "title": "Two", "duration": 1000},
+                                 {"id": 3, "title": "Three", "duration": 1000}]}
+        """
+        let decoded = try JSONDecoder().decode(PlaybackQueue.Snapshot.self, from: Data(json.utf8))
+        var q = PlaybackQueue(snapshot: decoded, autoplayEnabled: true)
+        XCTAssertEqual(q.contextQueue.map(\.id), [2, 3])
+        XCTAssertEqual(q.advance(manual: true)?.id, 2)
+        q.toggleShuffle()
+        XCTAssertEqual(q.contextIDs, [3])
+    }
+
+    func testRepeatAllShuffleNeverOpensWithTheTrackThatJustFinished() {
+        for _ in 0..<200 {
+            var q = PlaybackQueue()
+            q.playShuffled(tracks: (1...3).map(track))
+            q.cycleRepeat() // .all
+            let last = [q.current!.id] + q.contextQueue.map(\.id)
+            _ = q.advance(manual: false)
+            _ = q.advance(manual: false)
+            let next = q.advance(manual: false)! // new round
+            XCTAssertNotEqual(next.id, last.last)
+            XCTAssertEqual(Set(q.contextQueue.map(\.id) + [next.id]), Set(1...3))
+            q.toggleShuffle() // off: the round's other two, without the one playing
+            XCTAssertEqual(Set(q.contextQueue.map(\.id)), Set(1...3).subtracting([next.id]))
+        }
+    }
+
     func testStreamResolverPrefersAVPlayerCompatibleFormats() {
         let opusHLS = SCTranscoding(
             url: URL(string: "https://api-v2.soundcloud.com/media/1/opus")!,

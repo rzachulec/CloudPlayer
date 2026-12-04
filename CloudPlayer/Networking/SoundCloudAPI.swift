@@ -229,6 +229,24 @@ actor SoundCloudAPI {
         )
     }
 
+    /// IDs of every track the signed-in user likes, newest like first, from
+    /// `/me/track_likes/ids`: 200 per page (whatever the limit) at ~2 KB a page, against ~650 KB
+    /// for a page of full liked tracks. Bounded by `maxPages`.
+    func fetchTrackLikeIDs(maxPages: Int = 100) async throws -> [Int] {
+        var ids: [Int] = []
+        var seen = Set<Int>()
+        var page: SCCollectionPage<Int> = try await get(
+            path: "/me/track_likes/ids",
+            query: [URLQueryItem(name: "limit", value: "200"), URLQueryItem(name: "linked_partitioning", value: "1")]
+        )
+        for pageIndex in 1...maxPages {
+            ids.append(contentsOf: page.collection.filter { seen.insert($0).inserted })
+            guard pageIndex < maxPages, let next = page.nextHref, !next.isEmpty else { break }
+            page = try await get(path: next)
+        }
+        return ids
+    }
+
     func fetchRelatedTracks(trackID: Int, limit: Int = 15) async throws -> [SCTrack] {
         let page: SCCollectionPage<SCTrack> = try await get(
             path: "/tracks/\(trackID)/related",
