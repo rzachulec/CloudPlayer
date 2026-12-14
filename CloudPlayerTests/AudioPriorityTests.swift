@@ -150,6 +150,77 @@ final class AudioPriorityTests: XCTestCase {
         ))
     }
 
+    @MainActor
+    func testShouldPrefetchNextTrackAudioRespectsBufferAndBandwidth() {
+        // Healthy buffer + healthy bandwidth -> prefetch allowed
+        XCTAssertTrue(AudioEngine.shouldPrefetchNextTrackAudio(
+            isPrioritizingAudio: false,
+            isPlaying: true,
+            bufferedAhead: 25,
+            remainingDuration: 120,
+            isBufferFull: false,
+            observedBitrate: 1_500_000
+        ))
+
+        // Healthy buffer + no accessLog bitrate yet (e.g. progressive MP3) -> prefetch allowed
+        XCTAssertTrue(AudioEngine.shouldPrefetchNextTrackAudio(
+            isPrioritizingAudio: false,
+            isPlaying: true,
+            bufferedAhead: 22,
+            remainingDuration: 120,
+            isBufferFull: false,
+            observedBitrate: nil
+        ))
+
+        // Slow connection (observedBitrate below 256 kbps) -> do NOT prefetch
+        XCTAssertFalse(AudioEngine.shouldPrefetchNextTrackAudio(
+            isPrioritizingAudio: false,
+            isPlaying: true,
+            bufferedAhead: 25,
+            remainingDuration: 120,
+            isBufferFull: false,
+            observedBitrate: 140_000
+        ))
+
+        // Current track buffer not yet comfortable -> do NOT prefetch
+        XCTAssertFalse(AudioEngine.shouldPrefetchNextTrackAudio(
+            isPrioritizingAudio: false,
+            isPlaying: true,
+            bufferedAhead: 12,
+            remainingDuration: 120,
+            isBufferFull: false,
+            observedBitrate: 2_000_000
+        ))
+
+        // Current track is already buffered to the end -> prefetch allowed
+        XCTAssertTrue(AudioEngine.shouldPrefetchNextTrackAudio(
+            isPrioritizingAudio: false,
+            isPlaying: true,
+            bufferedAhead: 9,
+            remainingDuration: 9.5,
+            isBufferFull: false,
+            observedBitrate: 512_000
+        ))
+
+        // Prioritizing audio or paused -> never prefetch
+        XCTAssertFalse(AudioEngine.shouldPrefetchNextTrackAudio(
+            isPrioritizingAudio: true,
+            isPlaying: true,
+            bufferedAhead: 30,
+            remainingDuration: 120,
+            isBufferFull: true,
+            observedBitrate: 5_000_000
+        ))
+        XCTAssertFalse(AudioEngine.shouldPrefetchNextTrackAudio(
+            isPrioritizingAudio: false,
+            isPlaying: false,
+            bufferedAhead: 30,
+            remainingDuration: 120,
+            isBufferFull: true,
+            observedBitrate: 5_000_000
+        ))
+    }
+
     func testRequestPriorityMapping() {
         XCTAssertEqual(SoundCloudAPI.RequestPriority.high.urlSessionPriority, URLSessionTask.highPriority)
         XCTAssertEqual(SoundCloudAPI.RequestPriority.normal.urlSessionPriority, URLSessionTask.defaultPriority)

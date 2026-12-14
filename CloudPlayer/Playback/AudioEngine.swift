@@ -13,7 +13,12 @@ enum TrackTransitionDirection: Equatable, Sendable {
 @Observable
 final class AudioEngine {
     private(set) var queue = PlaybackQueue() {
-        didSet { onStateChanged?() }
+        didSet {
+            onStateChanged?()
+            if let preloadedID = preloadedTrackID, queue.nextUpPreview?.id != preloadedID {
+                cancelPreloadedAudio()
+            }
+        }
     }
     private(set) var currentTrack: SCTrack?
     private(set) var lastTransitionDirection: TrackTransitionDirection = .next
@@ -43,7 +48,10 @@ final class AudioEngine {
     private let resolver: StreamResolver
     private let audioPriorityGate: AudioPriorityGate
     private let nowPlaying = NowPlayingBridge()
-    private let player = AVPlayer()
+    private var player = AVPlayer()
+    /// Paused, muted standby player used to pre-buffer the first seconds of the next track
+    /// when bandwidth allows, then swapped in instantaneously on track transition.
+    private var standbyPlayer = AVPlayer()
     private let logger = Logger(subsystem: "local.cloudplayer", category: "AudioEngine")
 
     private var timeObserver: Any?
@@ -60,12 +68,16 @@ final class AudioEngine {
     static let preferredForwardBufferDuration: TimeInterval = 45
     /// Minimum buffered audio ahead of the playhead before non-audio traffic competes for bandwidth.
     static let safeBufferAheadSeconds: Double = 8.0
-    /// How far before the end of the current track to pre-warm the next track's stream & manifest.
-    static let nextTrackPreloadLeadSeconds: Double = 25.0
-    /// Maximum age for a pre-warmed `AVURLAsset` (kept well under SoundCloud CDN URL expiry).
-    static let preloadedAssetMaxAge: TimeInterval = 180
+    /// Minimum forward buffer on the current track before prefetching the next track's opening audio.
+    static let prefetchCurrentBufferThresholdSeconds: Double = 20.0
+    /// Minimum observed bitrate (bps) required to prefetch next-track audio (~2x SoundCloud's stream rate).
+    static let prefetchMinObservedBitrate: Double = 256_000
+    /// Opening audio duration (seconds) to pre-buffer on the standby player for the next track.
+    static let nextTrackPrefetchBufferDuration: TimeInterval = 8.0
+    /// Maximum age for a pre-buffered next track (kept well under SoundCloud CDN URL expiry).
+    static let preloadedItemMaxAge: TimeInterval = 180
     private var preloadedTrackID: Int?
-    private var preloadedAsset: (trackID: Int, asset: AVURLAsset, loadedAt: Date)?
+    private var preloadedItem: (trackID: Int, item: AVPlayerItem, loadedAt: Date)?
     private var isResolvingStream = false
     private var isScrubbing = false
     /// A seek requested while a new track's stream is still resolving; applied once its item loads.
@@ -82,6 +94,8 @@ final class AudioEngine {
         }
         self.player.volume = Float(self.volume)
         self.player.automaticallyWaitsToMinimizeStalling = true
+        self.standbyPlayer.isMuted = true
+        self.standbyPlayer.automaticallyWaitsToMinimizeStalling = true
 
         setupObservers()
         nowPlaying.registerCommands(
@@ -95,6 +109,21 @@ final class AudioEngine {
     }
 
     private func setupObservers() {
+        attachPlayerObservers()
+
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self, let item = note.object as? AVPlayerItem, item === self.player.currentItem else { return }
+                self.next(manual: false)
+            }
+        }
+    }
+
+    private func attachPlayerObservers() {
         let interval = CMTime(seconds: 1.0 / 30.0, preferredTimescale: 600)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
@@ -113,7 +142,7 @@ final class AudioEngine {
 
         timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] p, _ in
             MainActor.assumeIsolated {
-                guard let self else { return }
+                guard let self, p === self.player else { return }
                 switch p.timeControlStatus {
                 case .playing:
                     self.isPlaying = true
@@ -130,17 +159,14 @@ final class AudioEngine {
                 self.syncNowPlaying()
             }
         }
+    }
 
-        endObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            MainActor.assumeIsolated {
-                guard let self, let item = note.object as? AVPlayerItem, item === self.player.currentItem else { return }
-                self.next(manual: false)
-            }
+    private func detachPlayerObservers() {
+        if let obs = timeObserver {
+            player.removeTimeObserver(obs)
+            timeObserver = nil
         }
+        timeControlObservation = nil
     }
 
     // MARK: - Playback Commands
@@ -312,13 +338,10 @@ final class AudioEngine {
     func restore(_ snapshot: PlaybackQueue.Snapshot, position savedPosition: Double) {
         loadTask?.cancel()
         loadTask = nil
-        preloadTask?.cancel()
-        preloadTask = nil
+        cancelPreloadedAudio()
         clearItemObservers()
         player.pause()
         player.replaceCurrentItem(with: nil)
-        preloadedTrackID = nil
-        preloadedAsset = nil
         isResolvingStream = false
         errorMessage = nil
         isBuffering = false
@@ -333,10 +356,9 @@ final class AudioEngine {
 
     func shutdown() {
         loadTask?.cancel()
-        preloadTask?.cancel()
+        cancelPreloadedAudio()
         relatedTask?.cancel()
         clearItemObservers()
-        preloadedAsset = nil
         isResolvingStream = false
         isPlaying = false
         isBuffering = false
@@ -365,6 +387,36 @@ final class AudioEngine {
         if !isLikelyToKeepUp { return true }
         let targetBuffer = min(safeBufferAheadSeconds, max(remainingDuration - 1.0, 0))
         return bufferedAhead < targetBuffer
+    }
+
+    /// Returns true when the current track has enough forward buffer and observed bandwidth
+    /// to pre-buffer the opening seconds of the next track without risking a stall.
+    static func shouldPrefetchNextTrackAudio(
+        isPrioritizingAudio: Bool,
+        isPlaying: Bool,
+        bufferedAhead: Double,
+        remainingDuration: Double,
+        isBufferFull: Bool,
+        observedBitrate: Double?
+    ) -> Bool {
+        guard isPlaying, !isPrioritizingAudio else { return false }
+        let currentTrackComfortablyBuffered = isBufferFull
+            || bufferedAhead >= prefetchCurrentBufferThresholdSeconds
+            || (remainingDuration > 0 && bufferedAhead >= remainingDuration - 1.0)
+        guard currentTrackComfortablyBuffered else { return false }
+        if let bitrate = observedBitrate, bitrate > 0, bitrate < prefetchMinObservedBitrate {
+            return false
+        }
+        return true
+    }
+
+    private func cancelPreloadedAudio() {
+        preloadTask?.cancel()
+        preloadTask = nil
+        preloadedTrackID = nil
+        preloadedItem = nil
+        standbyPlayer.pause()
+        standbyPlayer.replaceCurrentItem(with: nil)
     }
 
     private static func bufferedAheadSeconds(for item: AVPlayerItem, currentPosition: Double) -> Double {
@@ -396,6 +448,10 @@ final class AudioEngine {
         )
         guard isPrioritizingAudio != shouldPrioritize else { return }
         isPrioritizingAudio = shouldPrioritize
+        if shouldPrioritize {
+            // Stop any next-track audio prefetch immediately so the current track gets full bandwidth.
+            cancelPreloadedAudio()
+        }
         let gate = audioPriorityGate
         Task { await gate.setPrioritizingAudio(shouldPrioritize) }
     }
@@ -407,7 +463,12 @@ final class AudioEngine {
         bufferFullObservation = nil
     }
 
-    private func installItem(_ item: AVPlayerItem, for track: SCTrack, startPosition: Double) {
+    private func installItem(
+        _ item: AVPlayerItem,
+        for track: SCTrack,
+        startPosition: Double,
+        alreadyInstalled: Bool = false
+    ) {
         let trackID = track.id
         item.preferredForwardBufferDuration = Self.preferredForwardBufferDuration
 
@@ -446,7 +507,10 @@ final class AudioEngine {
 
         let start = pendingStartPosition ?? startPosition
         pendingStartPosition = nil
-        player.replaceCurrentItem(with: item)
+        if !alreadyInstalled {
+            player.replaceCurrentItem(with: item)
+        }
+        player.isMuted = false
         player.volume = Float(volume)
         if start > 0 {
             player.seek(to: CMTime(seconds: start, preferredTimescale: 600),
@@ -471,8 +535,23 @@ final class AudioEngine {
         errorMessage = nil
         preloadedTrackID = nil
 
+        // Capture any fresh pre-buffered standby item for this track BEFORE `updateAudioPriority()`
+        // clears standby prefetching.
+        let matchingPreloaded: AVPlayerItem?
+        if let preloaded = preloadedItem,
+           preloaded.trackID == track.id,
+           preloaded.item === standbyPlayer.currentItem,
+           preloaded.item.status != .failed,
+           Date().timeIntervalSince(preloaded.loadedAt) < Self.preloadedItemMaxAge {
+            matchingPreloaded = preloaded.item
+            preloadedItem = nil
+        } else {
+            matchingPreloaded = nil
+            cancelPreloadedAudio()
+        }
+
         // Prioritize audio BEFORE notifying observers/UI so prefetches & artwork defer immediately.
-        isResolvingStream = true
+        isResolvingStream = (matchingPreloaded == nil)
         isPlaying = true
         isBuffering = true
         updateAudioPriority()
@@ -486,16 +565,20 @@ final class AudioEngine {
         duration = track.durationSeconds
         syncNowPlaying()
 
-        // Reuse a fresh pre-warmed AVURLAsset when available to skip both URL resolution and manifest fetch.
-        if let preloaded = preloadedAsset,
-           preloaded.trackID == track.id,
-           Date().timeIntervalSince(preloaded.loadedAt) < Self.preloadedAssetMaxAge {
-            preloadedAsset = nil
+        // Promote the pre-buffered standby player when available so the opening seconds play immediately.
+        if let preloaded = matchingPreloaded {
+            detachPlayerObservers()
+            clearItemObservers()
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+            swap(&player, &standbyPlayer)
+            player.isMuted = false
+            standbyPlayer.isMuted = true
+            attachPlayerObservers()
             isResolvingStream = false
-            installItem(AVPlayerItem(asset: preloaded.asset), for: track, startPosition: startPosition)
+            installItem(preloaded, for: track, startPosition: startPosition, alreadyInstalled: true)
             return
         }
-        preloadedAsset = nil
 
         let trackID = track.id
         loadTask = Task(priority: .userInitiated) { [weak self] in
@@ -524,20 +607,39 @@ final class AudioEngine {
     }
 
     private func maybePreloadNext() {
-        guard !isPrioritizingAudio,
-              duration > 20, (duration - position) < Self.nextTrackPreloadLeadSeconds,
-              let next = queue.nextUpPreview,
-              preloadedTrackID != next.id else { return }
+        guard let next = queue.nextUpPreview,
+              preloadedTrackID != next.id,
+              let currentItem = player.currentItem else { return }
+
+        let bufferedAhead = Self.bufferedAheadSeconds(for: currentItem, currentPosition: position)
+        let remaining = max(duration - position, 0)
+        let observedBitrate = currentItem.accessLog()?.events.last?.observedBitrate
+        guard Self.shouldPrefetchNextTrackAudio(
+            isPrioritizingAudio: isPrioritizingAudio,
+            isPlaying: isPlaying,
+            bufferedAhead: bufferedAhead,
+            remainingDuration: remaining,
+            isBufferFull: currentItem.isPlaybackBufferFull,
+            observedBitrate: observedBitrate
+        ) else { return }
+
         preloadedTrackID = next.id
         preloadTask?.cancel()
         preloadTask = Task(priority: .utility) { [weak self] in
             guard let self else { return }
-            guard let url = try? await self.resolver.resolveStreamURL(for: next, priority: .normal),
-                  !Task.isCancelled else { return }
-            let asset = AVURLAsset(url: url)
-            _ = try? await asset.load(.isPlayable, .duration)
-            guard !Task.isCancelled else { return }
-            self.preloadedAsset = (trackID: next.id, asset: asset, loadedAt: Date())
+            guard let url = try? await self.resolver.resolveStreamURL(for: next, priority: .low),
+                  !Task.isCancelled,
+                  !self.isPrioritizingAudio,
+                  self.queue.nextUpPreview?.id == next.id else {
+                if self.preloadedTrackID == next.id { self.preloadedTrackID = nil }
+                return
+            }
+            let item = AVPlayerItem(asset: AVURLAsset(url: url))
+            item.preferredForwardBufferDuration = Self.nextTrackPrefetchBufferDuration
+            self.standbyPlayer.pause()
+            self.standbyPlayer.isMuted = true
+            self.standbyPlayer.replaceCurrentItem(with: item)
+            self.preloadedItem = (trackID: next.id, item: item, loadedAt: Date())
         }
     }
 
