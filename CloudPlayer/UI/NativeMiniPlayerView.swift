@@ -279,3 +279,10 @@ private struct NativeDraggableMaterial: NSViewRepresentable {
     }
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
 }
+
+#if DEBUG
+#Preview {
+    @Previewable @State var app = AppController.preview()
+    NativeMiniPlayerView(app: app, onExpand: {}, onResize: { _ in })
+}
+#endif

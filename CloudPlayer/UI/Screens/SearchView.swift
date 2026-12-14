@@ -520,3 +520,13 @@ struct UserCard: View {
         .onTapGesture(perform: onTap)
     }
 }
+
+#if DEBUG
+#Preview("User cards") {
+    HStack(alignment: .top, spacing: 18) {
+        UserCard(user: PreviewData.artist) {}
+        UserCard(user: PreviewData.listener) {}
+    }
+    .padding(20)
+}
+#endif

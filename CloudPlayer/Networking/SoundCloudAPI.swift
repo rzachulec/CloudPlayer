@@ -279,12 +279,13 @@ actor SoundCloudAPI {
         var seen = Set<Int>()
         var page: SCCollectionPage<Int> = try await get(
             path: "/me/track_likes/ids",
-            query: [URLQueryItem(name: "limit", value: "200"), URLQueryItem(name: "linked_partitioning", value: "1")]
+            query: [URLQueryItem(name: "limit", value: "200"), URLQueryItem(name: "linked_partitioning", value: "1")],
+            priority: .low
         )
         for pageIndex in 1...maxPages {
             ids.append(contentsOf: page.collection.filter { seen.insert($0).inserted })
             guard pageIndex < maxPages, let next = page.nextHref, !next.isEmpty else { break }
-            page = try await get(path: next)
+            page = try await get(path: next, priority: .low)
         }
         return ids
     }

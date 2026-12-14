@@ -280,3 +280,24 @@ struct PlaylistEditorSheet: View {
         }
     }
 }
+
+#if DEBUG
+#Preview("Add to playlist") {
+    @Previewable @State var app = AppController.preview()
+    HStack(spacing: 12) {
+        AddToPlaylistButton(tracks: [PreviewData.track], app: app)
+        AddToPlaylistButton(tracks: [PreviewData.track], app: app, label: "Add")
+    }
+    .padding(24)
+}
+
+#Preview("New playlist") {
+    @Previewable @State var app = AppController.preview()
+    PlaylistEditorSheet(request: .create(tracks: Array(PreviewData.tracks.prefix(2))), app: app)
+}
+
+#Preview("Edit playlist") {
+    @Previewable @State var app = AppController.preview()
+    PlaylistEditorSheet(request: .edit(PreviewData.playlist), app: app)
+}
+#endif

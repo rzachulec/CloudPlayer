@@ -618,7 +618,6 @@ final class AudioEngine {
             installItem(AVPlayerItem(asset: AVURLAsset(url: localURL)), for: track, startPosition: startPosition)
             return
         }
-
         // Promote the pre-buffered standby player when available so the opening seconds play immediately.
         if let preloaded = matchingPreloaded {
             detachPlayerObservers()
