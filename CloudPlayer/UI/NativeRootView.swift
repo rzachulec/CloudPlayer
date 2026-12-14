@@ -143,7 +143,7 @@ private struct NativeMainShell: View {
                     .help("Forward (⌘])")
                 }
                 ToolbarItem(placement: .principal) {
-                    ToolbarSearchField(prompt: "Search SoundCloud") { query in
+                    ToolbarSearchField(prompt: "Search SoundCloud", syncedQuery: activeSearchQuery) { query in
                         app.router.search(query)
                     }
                     .frame(minWidth: 160, idealWidth: 260, maxWidth: 340)
@@ -175,6 +175,11 @@ private struct NativeMainShell: View {
         .sheet(item: $app.playlistEditor) { request in
             PlaylistEditorSheet(request: request, app: app)
         }
+    }
+
+    private var activeSearchQuery: String? {
+        if case .search(let query) = app.router.current { return query }
+        return nil
     }
 
     @ViewBuilder
