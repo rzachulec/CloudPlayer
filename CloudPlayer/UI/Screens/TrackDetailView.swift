@@ -169,6 +169,7 @@ struct TrackDetailView: View {
                     .font(.system(size: isCompact ? 11 : 12).monospacedDigit())
                     .foregroundStyle(.bannerInk.opacity(0.76))
 
+                    let isTightButtons = containerWidth < 740
                     HStack(spacing: 8) {
                         Button {
                             app.audio.play(track: track, inContext: [track] + related, contextTitle: track.title)
@@ -192,8 +193,16 @@ struct TrackDetailView: View {
                             .controlSize(isCompact ? .regular : .large)
                             .tint(.bannerInk)
 
+                        TrackDownloadActionButton(
+                            track: track,
+                            app: app,
+                            compact: isTightButtons,
+                            controlSize: isCompact ? .regular : .large
+                        )
+                        .tint(app.downloads.isTrackDownloaded(track.id) ? .accentColor : .bannerInk)
+
                         if let url = track.permalinkURL {
-                            NativeShareButton(url: url)
+                            NativeShareButton(url: url, iconOnly: isTightButtons)
                                 .liquidGlassButton()
                                 .controlSize(isCompact ? .regular : .large)
                                 .tint(.bannerInk)
@@ -239,7 +248,7 @@ struct TrackDetailView: View {
             }
         }
         .padding(isCompact ? 18 : 24)
-        .transaction { $0.animation = nil }
+        .transaction(value: track.id) { $0.animation = nil }
         .background {
             LazyImage(url: track.resolvedArtworkURL(size: .large)) { state in
                 if let image = state.image {

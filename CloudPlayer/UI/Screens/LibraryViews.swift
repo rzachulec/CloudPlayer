@@ -416,6 +416,8 @@ private struct CollectionListRow: View {
                 app.router.navigate(to: .playlist(playlist))
             }
             PlaylistLikeMenuItems(playlist: playlist, app: app)
+            Divider()
+            PlaylistDownloadMenuItems(playlist: playlist, app: app)
         }
     }
 

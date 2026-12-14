@@ -156,6 +156,7 @@ struct NativeTrackRow: View {
             Text(formatTime(track.durationSeconds))
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(.secondary)
+            TrackDownloadIndicator(track: track, app: app)
             IconButton(
                 symbol: isLiked ? "heart.fill" : "heart",
                 size: 12,
@@ -265,6 +266,8 @@ struct TrackContextMenu: View {
         if let onRemoveFromPlaylist {
             Button("Remove from Playlist", systemImage: "minus.circle", role: .destructive, action: onRemoveFromPlaylist)
         }
+        Divider()
+        TrackDownloadMenuItems(track: track, app: app)
         if let url = track.permalinkURL {
             Divider()
             ContextShareSubmenu(url: url) {

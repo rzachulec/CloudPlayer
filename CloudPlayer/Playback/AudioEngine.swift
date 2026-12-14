@@ -567,6 +567,8 @@ final class AudioEngine {
 
     /// Invoked whenever a new track begins playback (used to record play history).
     var onTrackStarted: ((SCTrack) -> Void)?
+    /// Returns a local file URL when a track is available offline (bypasses stream resolution).
+    var localAudioURLProvider: (@MainActor (Int) -> URL?)?
 
     private func startTrack(_ track: SCTrack, at startPosition: Double = 0, recordHistory: Bool = true) {
         loadTask?.cancel()
@@ -606,6 +608,16 @@ final class AudioEngine {
         duration = track.durationSeconds
         syncNowPlaying()
 
+        // Prefer a local offline download when available: instant start and works completely offline.
+        if let localURL = localAudioURLProvider?(track.id) {
+            if matchingPreloaded != nil {
+                standbyPlayer.pause()
+                standbyPlayer.replaceCurrentItem(with: nil)
+            }
+            isResolvingStream = false
+            installItem(AVPlayerItem(asset: AVURLAsset(url: localURL)), for: track, startPosition: startPosition)
+            return
+        }
         // Promote the pre-buffered standby player when available so the opening seconds play immediately.
         if let preloaded = matchingPreloaded {
             detachPlayerObservers()
@@ -665,6 +677,7 @@ final class AudioEngine {
         ) else { return }
 
         preloadedTrackID = next.id
+        if localAudioURLProvider?(next.id) != nil { return }
         preloadTask?.cancel()
         preloadTask = Task(priority: .utility) { [weak self] in
             guard let self else { return }

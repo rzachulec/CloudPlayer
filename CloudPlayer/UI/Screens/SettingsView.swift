@@ -13,8 +13,11 @@ struct SettingsView: View {
     @AppStorage(PlaybackPersistence.resumeWindowKey) private var resumeWindow = ResumeWindow.always.rawValue
     @AppStorage(PlaybackPersistence.shareAcrossUsersKey) private var shareAcrossUsers = false
     @AppStorage("cp.viewMode.likes") private var likesViewMode: String = TrackListDisplayMode.compact.rawValue
+    @AppStorage(ExportOptions.defaultFormatKey) private var defaultExportFormat: String = ExportAudioFormat.original.rawValue
+    @AppStorage(ExportOptions.defaultDestinationKey) private var defaultExportDestination: String = ""
     @State private var cacheSizeLabel = "Calculating…"
     @State private var isClearingCache = false
+    @State private var confirmClearDownloads = false
 
     var body: some View {
         ScrollView {
@@ -104,6 +107,142 @@ struct SettingsView: View {
                         .disabled(!updater.isSupported)
                     }
 
+                    Section("Downloads") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("Offline storage")
+                                Spacer()
+                                Text(offlineStorageSummary)
+                                    .font(.system(size: 12).monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            if app.downloads.storageLimit.byteCap != nil {
+                                ProgressView(value: app.downloads.storageUsageFraction)
+                                    .tint(app.downloads.storageUsageFraction >= 0.9 ? .orange : .accentColor)
+                            }
+                        }
+
+                        Picker(
+                            "Offline storage limit",
+                            selection: Binding(
+                                get: { app.downloads.storageLimit },
+                                set: { app.downloads.storageLimit = $0 }
+                            )
+                        ) {
+                            ForEach(OfflineStorageLimit.allCases) { limit in
+                                Text(limit.label).tag(limit)
+                            }
+                        }
+
+                        Picker(
+                            "Simultaneous downloads",
+                            selection: Binding(
+                                get: { app.downloads.maxConcurrentDownloads },
+                                set: { app.downloads.maxConcurrentDownloads = $0 }
+                            )
+                        ) {
+                            ForEach([1, 2, 3, 5], id: \.self) { count in
+                                Text("\(count)").tag(count)
+                            }
+                        }
+
+                        Picker("Default save-to-disk format", selection: $defaultExportFormat) {
+                            ForEach(ExportAudioFormat.allCases) { fmt in
+                                Text(fmt.label).tag(fmt.rawValue)
+                            }
+                        }
+
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Default save-to-disk folder")
+                                Text(displayExportFolder)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer()
+                            Button("Reveal") {
+                                NSWorkspace.shared.activateFileViewerSelecting([ExportOptions.defaultDestinationURL])
+                            }
+                            Button("Choose…", action: chooseExportFolder)
+                        }
+
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Offline library")
+                                Text("\(app.downloads.downloadedTracks.count) tracks, \(app.downloads.downloadedPlaylists.count) playlists")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Manage") {
+                                app.router.navigate(to: .downloads)
+                            }
+                            Button("Remove All…", role: .destructive) {
+                                confirmClearDownloads = true
+                            }
+                            .disabled(app.downloads.downloadedTracks.isEmpty && app.downloads.downloadedPlaylists.isEmpty)
+                        }
+                    }
+
+                    Section {
+                        Toggle(
+                            "Auto-save recently played tracks",
+                            isOn: Binding(
+                                get: { app.downloads.autoSaveEnabled },
+                                set: { app.downloads.autoSaveEnabled = $0 }
+                            )
+                        )
+
+                        Picker(
+                            "Keep last played",
+                            selection: Binding(
+                                get: { app.downloads.autoSaveTrackLimit },
+                                set: { app.downloads.autoSaveTrackLimit = $0 }
+                            )
+                        ) {
+                            ForEach(DownloadStore.autoSaveTrackLimitOptions, id: \.self) { count in
+                                Text("\(count) tracks").tag(count)
+                            }
+                        }
+                        .disabled(!app.downloads.autoSaveEnabled)
+
+                        Picker(
+                            "Auto-save size cap",
+                            selection: Binding(
+                                get: { app.downloads.autoSaveSizeCap },
+                                set: { app.downloads.autoSaveSizeCap = $0 }
+                            )
+                        ) {
+                            ForEach(AutoSaveSizeCap.allCases) { cap in
+                                Text(cap.label).tag(cap)
+                            }
+                        }
+                        .disabled(!app.downloads.autoSaveEnabled)
+
+                        if !app.downloads.autoSavedOnlyTracks.isEmpty {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Auto-saved cache")
+                                    Text("\(app.downloads.autoSavedOnlyTracks.count) tracks · \(ByteCountFormatter.string(fromByteCount: app.downloads.autoSavedBytesUsed, countStyle: .file))")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("Clear Auto-Saved") {
+                                    app.downloads.clearAutoSavedTracks()
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("Auto-Save")
+                    } footer: {
+                        Text("Automatically caches tracks you play for offline listening. Older auto-saved tracks are removed first once either the track count or size cap is reached. Tracks and playlists you download manually are never removed by auto-save.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
+
                     Section("Storage & Cache") {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -185,6 +324,44 @@ struct SettingsView: View {
         .background(Color(nsColor: .textBackgroundColor))
         .onAppear {
             cacheSizeLabel = computeCacheSize()
+        }
+        .confirmationDialog("Remove all offline downloads?", isPresented: $confirmClearDownloads) {
+            Button("Remove All Downloads", role: .destructive) {
+                app.downloads.removeAllDownloads()
+            }
+        } message: {
+            Text("This deletes all locally stored offline audio files from CloudPlayer. Your SoundCloud library and any files exported to disk are not affected.")
+        }
+    }
+
+    private var offlineStorageSummary: String {
+        let used = ByteCountFormatter.string(fromByteCount: app.downloads.totalBytesUsed, countStyle: .file)
+        if let cap = app.downloads.storageLimit.byteCap {
+            let capText = ByteCountFormatter.string(fromByteCount: cap, countStyle: .file)
+            return "\(used) of \(capText)"
+        }
+        return "\(used) used"
+    }
+
+    private var displayExportFolder: String {
+        let path = ExportOptions.defaultDestinationURL.path
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if path.hasPrefix(home) {
+            return "~" + path.dropFirst(home.count)
+        }
+        return path
+    }
+
+    private func chooseExportFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = ExportOptions.defaultDestinationURL
+        panel.prompt = "Choose"
+        if panel.runModal() == .OK, let url = panel.url {
+            defaultExportDestination = url.path
         }
     }
 

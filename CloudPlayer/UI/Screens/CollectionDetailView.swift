@@ -215,6 +215,8 @@ struct CollectionDetailView: View {
             .liquidGlassButton()
             .controlSize(.large)
 
+        PlaylistDownloadActionButton(playlist: shown, tracks: tracks, app: app, compact: compact)
+
         if let url = shown.permalinkURL {
             NativeShareButton(url: url, iconOnly: compact)
                 .liquidGlassButton()
@@ -291,10 +293,13 @@ struct CollectionDetailView: View {
             tracksOwnerID = playlist.stableID
         }
         let initial = playlist.hydratedTracks
+        let offline = app.downloads.offlineTracks(for: playlist)
         // After an edit the playlist may hold only a few full tracks plus ID stubs: keep showing the
         // current list until the full one resolves rather than flashing a partial one.
         if !initial.isEmpty, tracks.isEmpty || playlist.missingTrackIDs.isEmpty {
             tracks = initial
+        } else if tracks.isEmpty && !offline.isEmpty {
+            tracks = offline
         }
         guard playlist.missingTrackIDs.isEmpty == false || initial.isEmpty else { return }
         isLoading = true
@@ -304,7 +309,9 @@ struct CollectionDetailView: View {
             let resolved = try await app.api.resolveTracks(for: playlist)
             tracks = resolved
         } catch {
-            if tracks.isEmpty {
+            if tracks.isEmpty && !offline.isEmpty {
+                tracks = offline
+            } else if tracks.isEmpty {
                 errorMessage = error.localizedDescription
             }
         }

@@ -58,7 +58,17 @@ private struct NativeMainShell: View {
                     }
                     Section("Library") {
                         ForEach(NativeSidebarItem.library) { item in
-                            Label(item.title, systemImage: item.symbol).tag(item)
+                            if item == .downloads && app.downloads.hasActiveDownloads {
+                                HStack {
+                                    Label(item.title, systemImage: item.symbol)
+                                    Spacer()
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                }
+                                .tag(item)
+                            } else {
+                                Label(item.title, systemImage: item.symbol).tag(item)
+                            }
                         }
                     }
                 }
@@ -175,6 +185,9 @@ private struct NativeMainShell: View {
         .sheet(item: $app.playlistEditor) { request in
             PlaylistEditorSheet(request: request, app: app)
         }
+        .sheet(item: $app.exportRequest) { request in
+            ExportSheet(request: request, app: app)
+        }
     }
 
     private var activeSearchQuery: String? {
@@ -195,6 +208,8 @@ private struct NativeMainShell: View {
             LibraryCollectionsView(kind: .albums, app: app)
         case .stations:
             StationsView(app: app)
+        case .downloads:
+            DownloadsView(app: app)
         case .following:
             FollowingView(app: app)
         case .history:

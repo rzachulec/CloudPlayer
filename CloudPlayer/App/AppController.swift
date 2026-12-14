@@ -33,6 +33,8 @@ final class AppController {
     let audio: AudioEngine
     let library: LibraryStore
     let playlists: PlaylistStore
+    let downloads: DownloadStore
+    let exporter: TrackExporter
     let router: AppRouter
     let updater: AppUpdater
     let playbackPersistence: PlaybackPersistence
@@ -45,6 +47,8 @@ final class AppController {
     private(set) var sessionHistory: [SCTrack] = []
     /// Set to show the New / Edit Playlist sheet (presented by the root view).
     var playlistEditor: PlaylistEditorRequest?
+    /// Set to show the Save Audio File / Export Playlist sheet (presented by the root view).
+    var exportRequest: ExportRequest?
     var focusTrack: SCTrack?
     var isFocusVisible = false
     var focusZoomAnimation = false
@@ -132,16 +136,25 @@ final class AppController {
         self.audio = AudioEngine(api: client)
         self.library = LibraryStore(api: client)
         self.playlists = PlaylistStore(api: client)
+        let audioDownloader = AudioDownloader(api: client)
+        self.downloads = DownloadStore(api: client, downloader: audioDownloader)
+        self.exporter = TrackExporter(api: client, downloader: audioDownloader)
         self.router = AppRouter(initial: .likes)
         self.updater = AppUpdater()
         self.playbackPersistence = PlaybackPersistence(audio: audio)
         self.audio.onTrackStarted = { [weak self] track in
             self?.recordTrackPlayed(track)
         }
+        self.audio.localAudioURLProvider = { [weak self] trackID in
+            self?.downloads.localAudioURL(for: trackID, markPlayed: true)
+        }
         self.library.onMutationFailed = { [weak self] message in
             self?.showToast(message)
         }
         self.playlists.onToast = { [weak self] message, artworkURL in
+            self?.showToast(message, artworkURL: artworkURL)
+        }
+        self.downloads.onToast = { [weak self] message, artworkURL in
             self?.showToast(message, artworkURL: artworkURL)
         }
         Task { [weak self] in
@@ -163,10 +176,14 @@ final class AppController {
             sessionHistory.removeLast(sessionHistory.count - 100)
         }
         let trackID = track.id
-        Task(priority: .utility) {
+        let playedAt = Date()
+        Task(priority: .utility) { [weak self] in
             await AudioPriorityGate.shared.waitUntilAudioReady()
-            guard !Task.isCancelled else { return }
-            try? await api.recordPlayHistory(trackID: trackID)
+            guard !Task.isCancelled, let self else { return }
+            await MainActor.run {
+                self.downloads.recordPlayedTrack(track, playedAt: playedAt)
+            }
+            try? await self.api.recordPlayHistory(trackID: trackID)
         }
     }
 
@@ -465,9 +482,11 @@ final class AppController {
         prefetchTask?.cancel()
         prefetchTask = nil
         audio.shutdown()
+        downloads.cancelAllActive()
         library.reset()
         playlists.reset()
         playlistEditor = nil
+        exportRequest = nil
         FollowWebBridge.forgetDeviceCookie()
         router.reset(to: .likes)
         trackCommentsCache.removeAll()
@@ -497,6 +516,7 @@ final class AppController {
         if sessionStore.state == .signedIn {
             playbackPersistence.saveNow()
         }
+        downloads.cancelAllActive()
         audio.shutdown()
     }
 }
