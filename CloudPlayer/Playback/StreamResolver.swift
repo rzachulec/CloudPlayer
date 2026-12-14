@@ -77,7 +77,11 @@ actor StreamResolver {
         return lower.contains("mpeg") || lower.contains("mp4") || lower.contains("aac")
     }
 
-    func resolveStreamURL(for track: SCTrack, forceRefresh: Bool = false) async throws -> URL {
+    func resolveStreamURL(
+        for track: SCTrack,
+        forceRefresh: Bool = false,
+        priority: SoundCloudAPI.RequestPriority = .high
+    ) async throws -> URL {
         if track.isBlocked {
             throw StreamResolverError.trackBlocked
         }
@@ -90,7 +94,7 @@ actor StreamResolver {
             return try await existingTask.value
         }
 
-        let task = Task<URL, Error> {
+        let task = Task<URL, Error>(priority: priority == .high ? .userInitiated : .utility) {
             let transcodings = track.media?.transcodings ?? []
             guard let chosen = Self.selectBestTranscoding(from: transcodings) else {
                 throw StreamResolverError.noPlayableTranscoding
@@ -101,7 +105,7 @@ actor StreamResolver {
                 query.append(URLQueryItem(name: "track_authorization", value: auth))
             }
 
-            let data = try await api.sendData(path: chosen.url.absoluteString, query: query)
+            let data = try await api.sendData(path: chosen.url.absoluteString, query: query, priority: priority)
             let decoded = try JSONDecoder().decode(StreamResponse.self, from: data)
             logger.debug("Resolved \(chosen.format.protocolType, privacy: .public) (\(chosen.format.mimeType, privacy: .public)) for track \(track.id)")
             return decoded.url
@@ -116,8 +120,8 @@ actor StreamResolver {
     }
 
     func preResolve(track: SCTrack) {
-        Task {
-            _ = try? await resolveStreamURL(for: track)
+        Task(priority: .utility) {
+            _ = try? await resolveStreamURL(for: track, priority: .normal)
         }
     }
 

@@ -85,6 +85,10 @@ final class AppUpdater {
     /// always surfaces the result.
     func check(userInitiated: Bool) async {
         guard let channel = build.channel, !isBusy else { return }
+        if !userInitiated {
+            await AudioPriorityGate.shared.waitUntilAudioReady()
+            guard !Task.isCancelled else { return }
+        }
         phase = .checking
         do {
             var request = URLRequest(url: UpdatePolicy.releaseEndpoint(repo: Self.repo, channel: channel))
@@ -92,6 +96,9 @@ final class AppUpdater {
             request.setValue("CloudPlayer-Updater", forHTTPHeaderField: "User-Agent")
             request.cachePolicy = .reloadIgnoringLocalCacheData
             request.timeoutInterval = 20
+            if !userInitiated {
+                request.networkServiceType = .background
+            }
             let (data, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode != 200 {
                 // 404 happens briefly while CI swaps the nightly release.

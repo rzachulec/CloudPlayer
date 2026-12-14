@@ -104,15 +104,26 @@ final class NowPlayingBridge {
         artworkTask?.cancel()
         guard let url = track.resolvedArtworkURL(size: .large) else { return }
         let trackID = track.id
-        artworkTask = Task { [weak self] in
+        if let cached = ImagePipeline.shared.cache.cachedImage(for: ImageRequest(url: url))?.image {
+            applyArtwork(cached, for: trackID)
+            return
+        }
+        artworkTask = Task(priority: .utility) { [weak self] in
+            await AudioPriorityGate.shared.waitUntilAudioReady()
+            guard !Task.isCancelled else { return }
             guard let image = try? await ImagePipeline.shared.image(for: url) else { return }
             guard !Task.isCancelled, let self, self.currentArtworkTrackID == trackID else { return }
-            let size = image.size
-            let art = MPMediaItemArtwork(boundsSize: size) { _ in image }
-            self.currentArtwork = art
-            var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-            info[MPMediaItemPropertyArtwork] = art
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+            self.applyArtwork(image, for: trackID)
         }
+    }
+
+    private func applyArtwork(_ image: NSImage, for trackID: Int) {
+        guard currentArtworkTrackID == trackID else { return }
+        let size = image.size
+        let art = MPMediaItemArtwork(boundsSize: size) { _ in image }
+        currentArtwork = art
+        var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+        info[MPMediaItemPropertyArtwork] = art
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 }

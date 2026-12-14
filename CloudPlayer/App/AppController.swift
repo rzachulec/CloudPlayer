@@ -79,9 +79,38 @@ final class AppController {
     private var trackCommentsCache: [Int: [SCComment]] = [:]
     private var trackCommentsInFlight: Set<Int> = []
     private var prefetchedArtURLs: Set<URL> = []
-    private let imagePrefetcher = ImagePrefetcher()
+    private let imagePrefetcher: ImagePrefetcher
+    private var prefetchTask: Task<Void, Never>?
+    private var audioPriorityHandlerID: UUID?
     private var tokenRefreshLoop: Task<Void, Never>?
     private var lifecycleObservers: [NSObjectProtocol] = []
+
+    /// Shared queue controlling network image fetches in `ImagePipeline.shared`; suspended
+    /// while audio is actively resolving or buffering so disk/memory-cached artwork still
+    /// renders immediately while uncached image downloads yield to the audio stream.
+    private static let imageDataLoadingQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.maxConcurrentOperationCount = 3
+        return q
+    }()
+    private static var hasConfiguredImagePipeline = false
+
+    private static func configureImagePipelineIfNeeded() {
+        guard !hasConfiguredImagePipeline else { return }
+        hasConfiguredImagePipeline = true
+
+        var config = ImagePipeline.Configuration.withDataCache(
+            name: "local.cloudplayer.images",
+            sizeLimit: 150 * 1024 * 1024
+        )
+        let sessionConfig = URLSessionConfiguration.default
+        sessionConfig.networkServiceType = .background
+        sessionConfig.httpMaximumConnectionsPerHost = 3
+        sessionConfig.urlCache = nil
+        config.dataLoader = DataLoader(configuration: sessionConfig)
+        config.dataLoadingQueue = imageDataLoadingQueue
+        ImagePipeline.shared = ImagePipeline(configuration: config)
+    }
 
     private let logger = Logger(subsystem: "local.cloudplayer", category: "AppController")
 
@@ -90,6 +119,11 @@ final class AppController {
         api: SoundCloudAPI? = nil,
         cache: APICache? = nil
     ) {
+        Self.configureImagePipelineIfNeeded()
+        let prefetcher = ImagePrefetcher(pipeline: ImagePipeline.shared, maxConcurrentRequestCount: 1)
+        prefetcher.priority = .veryLow
+        self.imagePrefetcher = prefetcher
+
         let store = sessionStore ?? SessionStore()
         let client = api ?? SoundCloudAPI()
         self.sessionStore = store
@@ -110,6 +144,16 @@ final class AppController {
         self.playlists.onToast = { [weak self] message, artworkURL in
             self?.showToast(message, artworkURL: artworkURL)
         }
+        Task { [weak self] in
+            let queue = Self.imageDataLoadingQueue
+            let id = await AudioPriorityGate.shared.addStateHandler { prioritizing in
+                queue.isSuspended = prioritizing
+                prefetcher.isPaused = prioritizing
+            }
+            await MainActor.run {
+                self?.audioPriorityHandlerID = id
+            }
+        }
     }
 
     func recordTrackPlayed(_ track: SCTrack) {
@@ -119,7 +163,9 @@ final class AppController {
             sessionHistory.removeLast(sessionHistory.count - 100)
         }
         let trackID = track.id
-        Task {
+        Task(priority: .utility) {
+            await AudioPriorityGate.shared.waitUntilAudioReady()
+            guard !Task.isCancelled else { return }
             try? await api.recordPlayHistory(trackID: trackID)
         }
     }
@@ -251,8 +297,10 @@ final class AppController {
 
     /// Seeds follow state so profile Follow buttons are right without first opening the Following screen.
     private func loadFollowedUsers(userID: Int) {
-        Task { [weak self] in
+        Task(priority: .utility) { [weak self] in
             guard let self else { return }
+            await AudioPriorityGate.shared.waitUntilAudioReady()
+            guard !Task.isCancelled else { return }
             do {
                 let ids = try await self.api.fetchAllFollowingIDs(userID: userID)
                 guard self.sessionStore.state == .signedIn else { return }
@@ -265,8 +313,10 @@ final class AppController {
 
     /// Seeds which playlists / albums / stations are liked, for their Like buttons.
     private func loadLikedCollections() {
-        Task { [weak self] in
+        Task(priority: .utility) { [weak self] in
             guard let self else { return }
+            await AudioPriorityGate.shared.waitUntilAudioReady()
+            guard !Task.isCancelled else { return }
             do {
                 let ids = try await self.api.fetchLikedCollectionIDs()
                 guard self.sessionStore.state == .signedIn else { return }
@@ -346,11 +396,11 @@ final class AppController {
         trackCommentsCache[trackID]
     }
 
-    func loadComments(for track: SCTrack) async -> [SCComment] {
+    func loadComments(for track: SCTrack, priority: SoundCloudAPI.RequestPriority = .normal) async -> [SCComment] {
         if let existing = trackCommentsCache[track.id] {
             return existing
         }
-        let comments = (try? await api.fetchTrackComments(trackID: track.id, limit: 80))?.collection ?? []
+        let comments = (try? await api.fetchTrackComments(trackID: track.id, limit: 80, priority: priority))?.collection ?? []
         trackCommentsCache[track.id] = comments
         pruneTrackCache()
         let avatarURLs = comments.prefix(34).compactMap { $0.user?.avatarURL(size: .small) }
@@ -362,31 +412,39 @@ final class AppController {
 
     /// Pre-fetches only above-the-fold data (artwork, waveform, timed comments) for [previous, next]
     /// and flushes any older cached tracks outside the active window to keep memory minimal.
+    /// Deferred until the current track's audio stream has buffered so prefetches never starve playback.
     func prefetchAdjacentTracks() {
-        let neighbors = [audio.queue.nextUpPreview, audio.queue.history.last].compactMap { $0 }
+        prefetchTask?.cancel()
         pruneTrackCache()
 
-        let nextArtURLs = Set(neighbors.compactMap { $0.resolvedArtworkURL(size: .large) })
-        let staleURLs = Array(prefetchedArtURLs.subtracting(nextArtURLs))
-        if !staleURLs.isEmpty {
-            imagePrefetcher.stopPrefetching(with: staleURLs)
-        }
-        let newURLs = Array(nextArtURLs.subtracting(prefetchedArtURLs))
-        if !newURLs.isEmpty {
-            imagePrefetcher.startPrefetching(with: newURLs)
-        }
-        prefetchedArtURLs = nextArtURLs
+        prefetchTask = Task(priority: .utility) { [weak self] in
+            await AudioPriorityGate.shared.waitUntilAudioReady()
+            guard !Task.isCancelled, let self else { return }
 
-        for track in neighbors {
-            if let wfURL = track.waveformURL {
-                Task { _ = await WaveformCache.shared.waveform(for: wfURL) }
+            let neighbors = [self.audio.queue.nextUpPreview, self.audio.queue.history.last].compactMap { $0 }
+
+            let nextArtURLs = Set(neighbors.compactMap { $0.resolvedArtworkURL(size: .large) })
+            let staleURLs = Array(self.prefetchedArtURLs.subtracting(nextArtURLs))
+            if !staleURLs.isEmpty {
+                self.imagePrefetcher.stopPrefetching(with: staleURLs)
             }
-            if trackCommentsCache[track.id] == nil && !trackCommentsInFlight.contains(track.id) {
-                trackCommentsInFlight.insert(track.id)
-                Task { [weak self] in
-                    guard let self else { return }
-                    _ = await self.loadComments(for: track)
-                    self.trackCommentsInFlight.remove(track.id)
+            let newURLs = Array(nextArtURLs.subtracting(self.prefetchedArtURLs))
+            if !newURLs.isEmpty {
+                self.imagePrefetcher.startPrefetching(with: newURLs)
+            }
+            self.prefetchedArtURLs = nextArtURLs
+
+            for track in neighbors {
+                if let wfURL = track.waveformURL {
+                    Task(priority: .utility) { _ = await WaveformCache.shared.waveform(for: wfURL) }
+                }
+                if self.trackCommentsCache[track.id] == nil && !self.trackCommentsInFlight.contains(track.id) {
+                    self.trackCommentsInFlight.insert(track.id)
+                    Task(priority: .utility) { [weak self] in
+                        guard let self else { return }
+                        _ = await self.loadComments(for: track, priority: .low)
+                        self.trackCommentsInFlight.remove(track.id)
+                    }
                 }
             }
         }
@@ -404,6 +462,8 @@ final class AppController {
     func signOut(reason: String? = nil) {
         tokenRefreshLoop?.cancel()
         tokenRefreshLoop = nil
+        prefetchTask?.cancel()
+        prefetchTask = nil
         audio.shutdown()
         library.reset()
         playlists.reset()
@@ -428,6 +488,12 @@ final class AppController {
     }
 
     func shutdown() {
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        if let id = audioPriorityHandlerID {
+            audioPriorityHandlerID = nil
+            Task { await AudioPriorityGate.shared.removeStateHandler(id) }
+        }
         if sessionStore.state == .signedIn {
             playbackPersistence.saveNow()
         }
