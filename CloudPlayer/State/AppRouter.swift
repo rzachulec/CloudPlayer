@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 enum NativeSidebarItem: String, CaseIterable, Identifiable, Hashable, Sendable {
-    case home, likes, playlists, albums, stations, following, history
+    case home, likes, playlists, albums, stations, downloads, following, history
 
     var id: Self { self }
 
@@ -13,6 +13,7 @@ enum NativeSidebarItem: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .playlists: "Playlists"
         case .albums: "Albums"
         case .stations: "Stations"
+        case .downloads: "Downloads"
         case .following: "Following"
         case .history: "History"
         }
@@ -25,6 +26,7 @@ enum NativeSidebarItem: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .playlists: "music.note.list"
         case .albums: "square.stack"
         case .stations: "dot.radiowaves.left.and.right"
+        case .downloads: "arrow.down.circle"
         case .following: "person.2"
         case .history: "clock"
         }
@@ -37,12 +39,13 @@ enum NativeSidebarItem: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .playlists: .playlists
         case .albums: .albums
         case .stations: .stations
+        case .downloads: .downloads
         case .following: .following
         case .history: .history
         }
     }
 
-    static let library: [NativeSidebarItem] = [.likes, .playlists, .albums, .stations, .following, .history]
+    static let library: [NativeSidebarItem] = [.likes, .playlists, .albums, .stations, .downloads, .following, .history]
 }
 
 enum NativeRoute: Hashable, Sendable {
@@ -51,6 +54,7 @@ enum NativeRoute: Hashable, Sendable {
     case playlists
     case albums
     case stations
+    case downloads
     case following
     case history
     case search(String)
@@ -66,6 +70,7 @@ enum NativeRoute: Hashable, Sendable {
         case .playlists: .playlists
         case .albums: .albums
         case .stations: .stations
+        case .downloads: .downloads
         case .following: .following
         case .history: .history
         case .search, .track, .playlist, .user, .settings: nil

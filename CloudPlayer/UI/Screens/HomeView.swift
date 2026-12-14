@@ -220,6 +220,8 @@ struct PlaylistCard: View {
                 app.router.navigate(to: .playlist(playlist))
             }
             PlaylistLikeMenuItems(playlist: playlist, app: app)
+            Divider()
+            PlaylistDownloadMenuItems(playlist: playlist, app: app)
             if let url = playlist.permalinkURL {
                 Divider()
                 ContextShareSubmenu(url: url) {
@@ -267,11 +269,18 @@ struct PlaylistCard: View {
             app.audio.play(track: first, inContext: ready, contextTitle: playlist.title)
             return
         }
+        let offline = app.downloads.offlineTracks(for: playlist)
+        if let first = offline.first, app.downloads.state(for: playlist).isDownloaded {
+            app.audio.play(track: first, inContext: offline, contextTitle: playlist.title)
+            return
+        }
         isStartingPlayback = true
         Task {
             defer { isStartingPlayback = false }
             if let resolved = try? await app.api.resolveTracks(for: playlist), let first = resolved.first {
                 app.audio.play(track: first, inContext: resolved, contextTitle: playlist.title)
+            } else if let first = offline.first {
+                app.audio.play(track: first, inContext: offline, contextTitle: playlist.title)
             }
         }
     }

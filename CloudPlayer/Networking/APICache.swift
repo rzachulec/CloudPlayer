@@ -100,13 +100,20 @@ actor WaveformCache {
 
     private let cache: APICache
     private let session: URLSession
+    private let audioPriorityGate: AudioPriorityGate
     private var inFlight: [URL: Task<SCWaveform?, Never>] = [:]
 
-    init(cache: APICache = APICache(directory: FileManager.default
-        .urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("CloudPlayer/waveforms", isDirectory: true))) {
+    init(
+        cache: APICache = APICache(directory: FileManager.default
+            .urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("CloudPlayer/waveforms", isDirectory: true)),
+        audioPriorityGate: AudioPriorityGate = .shared
+    ) {
         self.cache = cache
+        self.audioPriorityGate = audioPriorityGate
         let config = URLSessionConfiguration.default
+        config.networkServiceType = .background
+        config.httpMaximumConnectionsPerHost = 2
         config.timeoutIntervalForRequest = 15
         self.session = URLSession(configuration: config)
     }
@@ -119,8 +126,13 @@ actor WaveformCache {
         if let existing = inFlight[url] {
             return await existing.value
         }
-        let task = Task<SCWaveform?, Never> {
-            guard let (data, resp) = try? await session.data(from: url),
+        let gate = audioPriorityGate
+        let task = Task<SCWaveform?, Never>(priority: .utility) {
+            await gate.waitUntilAudioReady()
+            guard !Task.isCancelled else { return nil }
+            var req = URLRequest(url: url)
+            req.networkServiceType = .background
+            guard let (data, resp) = try? await session.data(for: req),
                   let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
                   let decoded = try? JSONDecoder().decode(SCWaveform.self, from: data) else {
                 return nil

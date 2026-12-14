@@ -61,4 +61,18 @@ final class CacheAndRouterTests: XCTestCase {
         XCTAssertFalse(router.canGoForward)
         XCTAssertEqual(router.current, .history)
     }
+
+    @MainActor
+    func testHashtagNormalizationAndSearchRouting() {
+        XCTAssertEqual(HashtagButton.normalize("Electronic"), "Electronic")
+        XCTAssertEqual(HashtagButton.normalize("#Drum & Bass"), "Drum & Bass")
+        XCTAssertEqual(HashtagButton.normalize("  ##ambient  "), "ambient")
+        XCTAssertEqual(HashtagButton.normalize("  #  "), "")
+        XCTAssertEqual(HashtagButton.normalize(""), "")
+
+        let router = AppRouter(initial: .likes)
+        router.search(HashtagButton.normalize("#Deep House"))
+        XCTAssertEqual(router.current, .search("Deep House"))
+        XCTAssertTrue(router.canGoBack)
+    }
 }

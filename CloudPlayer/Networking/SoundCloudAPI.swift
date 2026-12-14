@@ -1,4 +1,5 @@
 import Foundation
+import os
 import OSLog
 
 enum SoundCloudAPIError: LocalizedError, Equatable {
@@ -37,7 +38,25 @@ actor SoundCloudAPI {
     static let webOrigin = URL(string: "https://soundcloud.com")!
     static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
+    enum RequestPriority: Sendable {
+        /// Interactive audio stream resolution and urgent metadata needed to start playback.
+        case high
+        /// User-initiated screen loads, searches, and mutations.
+        case normal
+        /// Background prefetches, play-history pings, and startup library syncs.
+        case low
+
+        var urlSessionPriority: Float {
+            switch self {
+            case .high: URLSessionTask.highPriority
+            case .normal: URLSessionTask.defaultPriority
+            case .low: URLSessionTask.lowPriority
+            }
+        }
+    }
+
     private let session: URLSession
+    private let audioSession: URLSession
     private let logger = Logger(subsystem: "local.cloudplayer", category: "SoundCloudAPI")
     static let tokenURL = URL(string: "https://secure.soundcloud.com/oauth/token")!
 
@@ -52,10 +71,16 @@ actor SoundCloudAPI {
     private var refreshTask: Task<String, Error>?
 
     init(
-        session: URLSession = SoundCloudAPI.makeDefaultSession(),
+        session: URLSession? = nil,
         onClientIDUpdated: (@Sendable (String) -> Void)? = nil
     ) {
-        self.session = session
+        if let session {
+            self.session = session
+            self.audioSession = session
+        } else {
+            self.session = SoundCloudAPI.makeDefaultSession()
+            self.audioSession = SoundCloudAPI.makeAudioSession()
+        }
         self.onClientIDUpdated = onClientIDUpdated
     }
 
@@ -64,6 +89,23 @@ actor SoundCloudAPI {
         config.waitsForConnectivity = true
         config.timeoutIntervalForRequest = 20
         config.timeoutIntervalForResource = 60
+        config.httpMaximumConnectionsPerHost = 4
+        config.httpAdditionalHeaders = [
+            "User-Agent": userAgent,
+            "Accept-Language": "en-US,en;q=0.9",
+        ]
+        return URLSession(configuration: config)
+    }
+
+    /// Dedicated session for audio stream resolution so playback never queues behind
+    /// bulk metadata, comments, or library pagination on slow connections.
+    static func makeAudioSession() -> URLSession {
+        let config = URLSessionConfiguration.default
+        config.waitsForConnectivity = true
+        config.networkServiceType = .avStreaming
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 30
+        config.httpMaximumConnectionsPerHost = 2
         config.httpAdditionalHeaders = [
             "User-Agent": userAgent,
             "Accept-Language": "en-US,en;q=0.9",
@@ -247,10 +289,11 @@ actor SoundCloudAPI {
         return ids
     }
 
-    func fetchRelatedTracks(trackID: Int, limit: Int = 15) async throws -> [SCTrack] {
+    func fetchRelatedTracks(trackID: Int, limit: Int = 15, priority: RequestPriority = .normal) async throws -> [SCTrack] {
         let page: SCCollectionPage<SCTrack> = try await get(
             path: "/tracks/\(trackID)/related",
-            query: [URLQueryItem(name: "limit", value: String(limit))]
+            query: [URLQueryItem(name: "limit", value: String(limit))],
+            priority: priority
         )
         return page.collection
     }
@@ -290,7 +333,7 @@ actor SoundCloudAPI {
     /// Reports a played track to SoundCloud so `/me/play-history/tracks` stays in sync across devices.
     func recordPlayHistory(trackID: Int) async throws {
         let payload = try JSONSerialization.data(withJSONObject: ["track_urn": "soundcloud:tracks:\(trackID)"])
-        _ = try await sendData(path: "/me/play-history", method: "POST", body: payload)
+        _ = try await sendData(path: "/me/play-history", method: "POST", body: payload, priority: .low)
     }
 
     func fetchPlaylist(id: Int) async throws -> SCPlaylist {
@@ -317,7 +360,7 @@ actor SoundCloudAPI {
         var ids = Set<String>()
         var next: String?
         for page in 0..<maxPages {
-            let result = try await fetchLibraryCollections(limit: 200, nextHref: page == 0 ? nil : next)
+            let result = try await fetchLibraryCollections(limit: 200, nextHref: page == 0 ? nil : next, priority: .low)
             for item in result.collection where (item.type ?? "").contains("like") {
                 if let pl = item.resolvedPlaylist { ids.insert(pl.stableID) }
             }
@@ -378,10 +421,11 @@ actor SoundCloudAPI {
                     query: [
                         URLQueryItem(name: "limit", value: "200"),
                         URLQueryItem(name: "linked_partitioning", value: "1"),
-                    ]
+                    ],
+                    priority: .low
                 )
             } else {
-                try await get(path: next ?? "")
+                try await get(path: next ?? "", priority: .low)
             }
             all.append(contentsOf: result.collection)
             guard let n = result.nextHref, !n.isEmpty else { break }
@@ -390,7 +434,7 @@ actor SoundCloudAPI {
         return all
     }
 
-    func fetchTracks(ids: [Int]) async throws -> [SCTrack] {
+    func fetchTracks(ids: [Int], priority: RequestPriority = .normal) async throws -> [SCTrack] {
         guard !ids.isEmpty else { return [] }
         var all: [SCTrack] = []
         var offset = 0
@@ -399,7 +443,8 @@ actor SoundCloudAPI {
             let joined = chunk.map(String.init).joined(separator: ",")
             let batch: [SCTrack] = try await get(
                 path: "/tracks",
-                query: [URLQueryItem(name: "ids", value: joined)]
+                query: [URLQueryItem(name: "ids", value: joined)],
+                priority: priority
             )
             all.append(contentsOf: batch)
             offset += 50
@@ -508,25 +553,27 @@ actor SoundCloudAPI {
         )
     }
 
-    func fetchLibraryCollections(limit: Int = 50, nextHref: String? = nil) async throws -> SCCollectionPage<SCLibraryItem> {
-        if let nextHref, !nextHref.isEmpty { return try await get(path: nextHref) }
+    func fetchLibraryCollections(limit: Int = 50, nextHref: String? = nil, priority: RequestPriority = .normal) async throws -> SCCollectionPage<SCLibraryItem> {
+        if let nextHref, !nextHref.isEmpty { return try await get(path: nextHref, priority: priority) }
         return try await get(
             path: "/me/library/all",
             query: [
                 URLQueryItem(name: "limit", value: String(limit)),
                 URLQueryItem(name: "linked_partitioning", value: "1"),
-            ]
+            ],
+            priority: priority
         )
     }
 
-    func fetchUserFollowings(userID: Int, limit: Int = 50, nextHref: String? = nil) async throws -> SCCollectionPage<SCUser> {
-        if let nextHref, !nextHref.isEmpty { return try await get(path: nextHref) }
+    func fetchUserFollowings(userID: Int, limit: Int = 50, nextHref: String? = nil, priority: RequestPriority = .normal) async throws -> SCCollectionPage<SCUser> {
+        if let nextHref, !nextHref.isEmpty { return try await get(path: nextHref, priority: priority) }
         return try await get(
             path: "/users/\(userID)/followings",
             query: [
                 URLQueryItem(name: "limit", value: String(limit)),
                 URLQueryItem(name: "linked_partitioning", value: "1"),
-            ]
+            ],
+            priority: priority
         )
     }
 
@@ -554,8 +601,8 @@ actor SoundCloudAPI {
 
     // MARK: - Track Detail & Profile Endpoints
 
-    func fetchTrackComments(trackID: Int, limit: Int = 40, nextHref: String? = nil) async throws -> SCCollectionPage<SCComment> {
-        if let nextHref, !nextHref.isEmpty { return try await get(path: nextHref) }
+    func fetchTrackComments(trackID: Int, limit: Int = 40, nextHref: String? = nil, priority: RequestPriority = .normal) async throws -> SCCollectionPage<SCComment> {
+        if let nextHref, !nextHref.isEmpty { return try await get(path: nextHref, priority: priority) }
         return try await get(
             path: "/tracks/\(trackID)/comments",
             query: [
@@ -563,7 +610,8 @@ actor SoundCloudAPI {
                 URLQueryItem(name: "threaded", value: "0"),
                 URLQueryItem(name: "filter_replies", value: "0"),
                 URLQueryItem(name: "linked_partitioning", value: "1"),
-            ]
+            ],
+            priority: priority
         )
     }
 
@@ -619,7 +667,7 @@ actor SoundCloudAPI {
         var ids: [Int] = []
         var next: String?
         for page in 0..<maxPages {
-            let result = try await fetchUserFollowings(userID: userID, limit: pageSize, nextHref: page == 0 ? nil : next)
+            let result = try await fetchUserFollowings(userID: userID, limit: pageSize, nextHref: page == 0 ? nil : next, priority: .low)
             ids.append(contentsOf: result.collection.map(\.id))
             guard let n = result.nextHref, !n.isEmpty else { break }
             next = n
@@ -657,8 +705,19 @@ actor SoundCloudAPI {
 
     // MARK: - Core Request Pipeline
 
-    func get<T: Decodable>(path: String, query: [URLQueryItem] = []) async throws -> T {
-        let data = try await sendData(path: path, query: query, method: "GET", body: nil, allowClientIDRefresh: true)
+    func get<T: Decodable>(
+        path: String,
+        query: [URLQueryItem] = [],
+        priority: RequestPriority = .normal
+    ) async throws -> T {
+        let data = try await sendData(
+            path: path,
+            query: query,
+            method: "GET",
+            body: nil,
+            allowClientIDRefresh: true,
+            priority: priority
+        )
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
@@ -673,7 +732,8 @@ actor SoundCloudAPI {
         method: String = "GET",
         body: Data? = nil,
         allowClientIDRefresh: Bool = true,
-        allowTokenRefresh: Bool = true
+        allowTokenRefresh: Bool = true,
+        priority: RequestPriority = .normal
     ) async throws -> Data {
         let token = try await tokenForRequest()
 
@@ -684,8 +744,8 @@ actor SoundCloudAPI {
             cid = try await discoverClientID()
         }
 
-        let request = try buildRequest(path: path, query: query, method: method, body: body, token: token, clientID: cid)
-        let (data, response) = try await session.data(for: request)
+        let request = try buildRequest(path: path, query: query, method: method, body: body, token: token, clientID: cid, priority: priority)
+        let (data, response) = try await performRequest(request, priority: priority)
         guard let http = response as? HTTPURLResponse else {
             throw SoundCloudAPIError.invalidResponse
         }
@@ -705,7 +765,8 @@ actor SoundCloudAPI {
                     method: method,
                     body: body,
                     allowClientIDRefresh: allowClientIDRefresh,
-                    allowTokenRefresh: false
+                    allowTokenRefresh: false,
+                    priority: priority
                 )
             } catch SoundCloudAPIError.unauthenticated {
                 // Refresh token rejected, or the fresh token was still refused: fall through to client_id check.
@@ -726,7 +787,8 @@ actor SoundCloudAPI {
                     method: method,
                     body: body,
                     allowClientIDRefresh: false,
-                    allowTokenRefresh: false
+                    allowTokenRefresh: false,
+                    priority: priority
                 )
             }
             if http.statusCode == 401 {
@@ -739,13 +801,52 @@ actor SoundCloudAPI {
         throw SoundCloudAPIError.httpStatus(http.statusCode, snippet)
     }
 
+    private func performRequest(_ request: URLRequest, priority: RequestPriority) async throws -> (Data, URLResponse) {
+        let targetSession = priority == .high ? audioSession : session
+        let taskPriority = priority.urlSessionPriority
+        let state = OSAllocatedUnfairLock<(task: URLSessionDataTask?, cancelled: Bool)>(initialState: (nil, false))
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let dataTask = targetSession.dataTask(with: request) { data, response, error in
+                    if let error {
+                        continuation.resume(throwing: error)
+                    } else if let data, let response {
+                        continuation.resume(returning: (data, response))
+                    } else {
+                        continuation.resume(throwing: SoundCloudAPIError.invalidResponse)
+                    }
+                }
+                dataTask.priority = taskPriority
+
+                let alreadyCancelled: Bool = state.withLock { s in
+                    if s.cancelled { return true }
+                    s.task = dataTask
+                    return false
+                }
+                if alreadyCancelled {
+                    dataTask.cancel()
+                } else {
+                    dataTask.resume()
+                }
+            }
+        } onCancel: {
+            let toCancel: URLSessionDataTask? = state.withLock { s in
+                s.cancelled = true
+                return s.task
+            }
+            toCancel?.cancel()
+        }
+    }
+
     private func buildRequest(
         path: String,
         query: [URLQueryItem],
         method: String,
         body: Data?,
         token: String,
-        clientID: String
+        clientID: String,
+        priority: RequestPriority = .normal
     ) throws -> URLRequest {
         let url: URL
         if path.hasPrefix("http://") || path.hasPrefix("https://") {
@@ -775,6 +876,14 @@ actor SoundCloudAPI {
         var req = URLRequest(url: url)
         req.httpMethod = method
         req.httpBody = body
+        switch priority {
+        case .high:
+            req.networkServiceType = .avStreaming
+        case .normal:
+            req.networkServiceType = .responsiveData
+        case .low:
+            req.networkServiceType = .background
+        }
         if body != nil {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }

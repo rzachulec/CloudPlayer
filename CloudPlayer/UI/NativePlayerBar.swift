@@ -187,6 +187,8 @@ private struct NowPlayingContextMenu: View {
             }
             AddToPlaylistMenu(tracks: [track], app: app)
             Divider()
+            TrackDownloadMenuItems(track: track, app: app)
+            Divider()
             Button(audio.queueVisible ? "Hide Up Next" : "Show Up Next", systemImage: "list.bullet") {
                 audio.queueVisible.toggle()
             }

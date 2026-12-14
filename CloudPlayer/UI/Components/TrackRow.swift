@@ -80,13 +80,9 @@ struct NativeTrackRow: View {
                     .buttonStyle(.plain)
 
                     if let genre = track.genre, !genre.isEmpty, mode == .waveform {
-                        Text("#\(genre)")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(.quaternary.opacity(0.7), in: Capsule())
-                            .lineLimit(1)
+                        HashtagButton(tag: genre, style: .row) { tag in
+                            app.router.search(tag)
+                        }
                     }
                 }
 
@@ -160,6 +156,7 @@ struct NativeTrackRow: View {
             Text(formatTime(track.durationSeconds))
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(.secondary)
+            TrackDownloadIndicator(track: track, app: app)
             IconButton(
                 symbol: isLiked ? "heart.fill" : "heart",
                 size: 12,
@@ -269,6 +266,8 @@ struct TrackContextMenu: View {
         if let onRemoveFromPlaylist {
             Button("Remove from Playlist", systemImage: "minus.circle", role: .destructive, action: onRemoveFromPlaylist)
         }
+        Divider()
+        TrackDownloadMenuItems(track: track, app: app)
         if let url = track.permalinkURL {
             Divider()
             ContextShareSubmenu(url: url) {
