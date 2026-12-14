@@ -39,6 +39,101 @@ struct BannerWash: View {
     }
 }
 
+/// Clickable `#tag` pill that acts as a shorthand for searching that tag.
+struct HashtagButton: View {
+    enum Style {
+        /// Subtle capsule on standard list/row surfaces (e.g., waveform track rows).
+        case row
+        /// Translucent capsule on blurred-artwork hero banners (Track Detail).
+        case banner
+        /// Compact translucent capsule on blurred-artwork hero banners (Playlist / Album Detail).
+        case bannerCompact
+    }
+
+    let tag: String
+    var style: Style = .row
+    let onSearch: (String) -> Void
+
+    @State private var isHovered = false
+
+    static func normalize(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.hasPrefix("#") {
+            s.removeFirst()
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        let normalized = Self.normalize(tag)
+        if !normalized.isEmpty {
+            Button {
+                onSearch(normalized)
+            } label: {
+                Text("#\(normalized)")
+                    .font(font)
+                    .foregroundStyle(foregroundColor)
+                    .padding(.horizontal, horizontalPadding)
+                    .padding(.vertical, verticalPadding)
+                    .background(backgroundColor, in: Capsule())
+                    .lineLimit(1)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .onHover { isHovered = $0 }
+            .animation(.easeOut(duration: 0.12), value: isHovered)
+            .help("Search “\(normalized)”")
+            .accessibilityLabel("Search \(normalized)")
+        }
+    }
+
+    private var font: Font {
+        switch style {
+        case .row: .system(size: 10, weight: .medium)
+        case .banner: .system(size: 11, weight: .semibold)
+        case .bannerCompact: .system(size: 10.5, weight: .semibold)
+        }
+    }
+
+    private var horizontalPadding: CGFloat {
+        switch style {
+        case .row: 6
+        case .banner: 9
+        case .bannerCompact: 8
+        }
+    }
+
+    private var verticalPadding: CGFloat {
+        switch style {
+        case .row: 1
+        case .banner: 3
+        case .bannerCompact: 2.5
+        }
+    }
+
+    private var foregroundColor: Color {
+        switch style {
+        case .row:
+            isHovered ? .primary : .secondary
+        case .banner:
+            .bannerInk.opacity(isHovered ? 1.0 : 0.92)
+        case .bannerCompact:
+            .bannerInk.opacity(isHovered ? 1.0 : 0.88)
+        }
+    }
+
+    private var backgroundColor: AnyShapeStyle {
+        switch style {
+        case .row:
+            isHovered ? AnyShapeStyle(Color.primary.opacity(0.14)) : AnyShapeStyle(.quaternary.opacity(0.7))
+        case .banner:
+            AnyShapeStyle(.bannerInk.opacity(isHovered ? 0.28 : 0.16))
+        case .bannerCompact:
+            AnyShapeStyle(.bannerInk.opacity(isHovered ? 0.24 : 0.12))
+        }
+    }
+}
+
 struct IconButton: View {
     let symbol: String
     var size: CGFloat = 13
@@ -554,6 +649,7 @@ func formatTime(_ t: Double) -> String {
 /// Native NSSearchField for the toolbar: Return searches, ⌘F (Edit ▸ Search) focuses it.
 struct ToolbarSearchField: NSViewRepresentable {
     let prompt: String
+    var syncedQuery: String? = nil
     let onSubmit: (String) -> Void
 
     func makeNSView(context: Context) -> NSSearchField {
@@ -562,18 +658,31 @@ struct ToolbarSearchField: NSViewRepresentable {
         field.sendsWholeSearchString = true
         field.target = context.coordinator
         field.action = #selector(Coordinator.submit(_:))
+        if let syncedQuery {
+            field.stringValue = syncedQuery
+            context.coordinator.lastSyncedQuery = syncedQuery
+        }
         context.coordinator.observe(field)
         return field
     }
 
     func updateNSView(_ nsView: NSSearchField, context: Context) {
         context.coordinator.onSubmit = onSubmit
+        if let syncedQuery, syncedQuery != context.coordinator.lastSyncedQuery {
+            context.coordinator.lastSyncedQuery = syncedQuery
+            if nsView.stringValue != syncedQuery {
+                nsView.stringValue = syncedQuery
+            }
+        } else if syncedQuery == nil {
+            context.coordinator.lastSyncedQuery = nil
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(onSubmit: onSubmit) }
 
     final class Coordinator: NSObject {
         var onSubmit: (String) -> Void
+        var lastSyncedQuery: String?
         private var token: NSObjectProtocol?
         init(onSubmit: @escaping (String) -> Void) { self.onSubmit = onSubmit }
 
@@ -604,3 +713,56 @@ extension Label where Title == Text, Icon == Image {
         if active { labelStyle(.iconOnly) } else { self }
     }
 }
+
+#if DEBUG
+private enum PreviewMode: String, CaseIterable, Identifiable {
+    case tiles = "Tiles", compact = "Compact", waveform = "Waveform"
+    var id: Self { self }
+}
+
+#Preview("Icon buttons") {
+    HStack(spacing: 12) {
+        IconButton(symbol: "shuffle", help: "Shuffle") {}
+        IconButton(symbol: "repeat", active: true, help: "Repeat") {}
+        IconButton(symbol: "heart.fill", size: 16, active: true, help: "Like") {}
+        NativeShareButton(url: PreviewData.track.permalinkURL!)
+        NativeShareButton(url: PreviewData.track.permalinkURL!, iconOnly: true)
+    }
+    .padding(24)
+}
+
+#Preview("Filter and pickers") {
+    @Previewable @State var filter = ""
+    @Previewable @State var mode = PreviewMode.compact
+    VStack(alignment: .leading, spacing: 16) {
+        LiquidFilterField(text: $filter, prompt: "Filter Likes", width: 180)
+        LiquidSegmentedPicker(options: PreviewMode.allCases, selection: $mode, title: \.rawValue)
+        LiquidSegmentedPicker(options: PreviewMode.allCases, selection: $mode, title: \.rawValue, compact: true)
+        LiquidIconPicker(options: PreviewMode.allCases, selection: $mode, symbol: { mode in
+            switch mode {
+            case .tiles: "square.grid.2x2"
+            case .compact: "list.bullet"
+            case .waveform: "waveform"
+            }
+        }, label: \.rawValue)
+    }
+    .padding(24)
+}
+
+#Preview("Horizontal shelf") {
+    LiquidHorizontalScroll {
+        HStack(spacing: 14) {
+            ForEach(PreviewData.tracks) { track in
+                CachedArtwork(url: track.artworkURL, size: 140, cornerRadius: 10)
+            }
+        }
+        .padding(.horizontal, 20)
+    }
+    .frame(width: 520, height: 180)
+}
+
+#Preview("Banner wash") {
+    CachedArtwork(url: PreviewData.playlist.artworkURL, size: 320, cornerRadius: 0)
+        .overlay(BannerWash(top: 0.32, bottom: 0.68))
+}
+#endif

@@ -459,3 +459,37 @@ private struct NativeCapsuleGlass: ViewModifier {
         }
     }
 }
+
+#if DEBUG
+#Preview("Player bar") {
+    @Previewable @State var app = AppController.preview()
+    NativePlayerBar(app: app, onMini: {})
+        .padding(20)
+        .frame(width: 1000)
+}
+
+#Preview("Player bar, narrow") {
+    @Previewable @State var app = AppController.preview(nowPlaying: PreviewData.longTrack, position: 1_800)
+    NativePlayerBar(app: app, onMini: {})
+        .padding(20)
+        .frame(width: 640)
+}
+
+#Preview("Now playing info") {
+    @Previewable @State var app = AppController.preview()
+    NowPlayingInfo(audio: app.audio, track: app.audio.currentTrack, onOpenTrack: { _ in }, onOpenUser: { _ in },
+                   showsTransport: true)
+        .padding(20)
+        .frame(width: 420)
+}
+
+#Preview("Artwork") {
+    HStack(spacing: 12) {
+        CachedArtwork(url: PreviewData.track.artworkURL, size: 64, cornerRadius: 8)
+        CachedArtwork(url: PreviewData.lineArtTrack.artworkURL, size: 40)
+        // No artwork: the placeholder.
+        CachedArtwork(url: nil, size: 40)
+    }
+    .padding(20)
+}
+#endif

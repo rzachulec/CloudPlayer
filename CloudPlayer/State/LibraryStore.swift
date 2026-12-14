@@ -8,6 +8,9 @@ import OSLog
 @Observable
 final class LibraryStore {
     private(set) var likedTrackIDs: Set<Int> = []
+    /// Every liked track's ID, newest like first (see `refreshLikedTrackOrder`), for playing or
+    /// shuffling all of Likes without loading every track. Empty until loaded.
+    private(set) var likedTrackOrder: [Int] = []
     private(set) var followedUserIDs: Set<Int> = []
     /// Tracks unliked / users unfollowed during this session. Library lists hide these right away
     /// instead of waiting for SoundCloud (and the cached copy) to catch up.
@@ -68,6 +71,18 @@ final class LibraryStore {
         } else {
             likedCollectionIDs.remove(key)
             unlikedCollectionIDs.insert(key)
+        }
+    }
+
+    /// Loads `likedTrackOrder` (a few KB, whatever the size of the library).
+    func refreshLikedTrackOrder() async {
+        do {
+            let ids = try await api.fetchTrackLikeIDs()
+            // Likes made or removed while it loaded win over what SoundCloud returned.
+            likedTrackOrder = ids.filter { !unlikedTrackIDs.contains($0) }
+            likedTrackIDs.formUnion(likedTrackOrder)
+        } catch {
+            logger.error("Loading liked track IDs failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -159,9 +174,11 @@ final class LibraryStore {
     }
 
     private func setLiked(_ trackID: Int, _ liked: Bool) {
+        likedTrackOrder.removeAll { $0 == trackID }
         if liked {
             likedTrackIDs.insert(trackID)
             unlikedTrackIDs.remove(trackID)
+            if !likedTrackOrder.isEmpty { likedTrackOrder.insert(trackID, at: 0) }
         } else {
             likedTrackIDs.remove(trackID)
             unlikedTrackIDs.insert(trackID)

@@ -119,12 +119,9 @@ struct TrackDetailView: View {
                 VStack(alignment: .leading, spacing: isCompact ? 6 : 8) {
                     HStack(spacing: 6) {
                         if let genre = track.genre, !genre.isEmpty {
-                            Text("#\(genre)")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.bannerInk.opacity(0.92))
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 3)
-                                .background(.bannerInk.opacity(0.16), in: Capsule())
+                            HashtagButton(tag: genre, style: .banner) { tag in
+                                app.router.search(tag)
+                            }
                         }
                         if track.isPreviewOnly {
                             Text("Go+ Preview")
@@ -600,3 +597,24 @@ private struct WaveformCommentsStrip: View {
         }
     }
 }
+
+#if DEBUG
+/// Comments and related tracks load from the account, so the canvas shows them loading.
+#Preview("Track", traits: .fixedLayout(width: 960, height: 720)) {
+    @Previewable @State var app = AppController.preview()
+    TrackDetailView(track: PreviewData.track, app: app)
+}
+
+#Preview("Comments on the waveform") {
+    WaveformCommentsStrip(
+        comments: PreviewData.comments,
+        duration: PreviewData.track.durationSeconds,
+        currentTime: 95,
+        isPlaying: true,
+        onSelectTimestamp: { _ in },
+        onSelectUser: { _ in }
+    )
+    .padding(20)
+    .frame(width: 720)
+}
+#endif

@@ -81,12 +81,9 @@ struct CollectionDetailView: View {
                         .background(.bannerInk.opacity(0.16), in: Capsule())
 
                     if let genre = playlist.genre, !genre.isEmpty {
-                        Text("#\(genre)")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.bannerInk.opacity(0.88))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2.5)
-                            .background(.bannerInk.opacity(0.12), in: Capsule())
+                        HashtagButton(tag: genre, style: .bannerCompact) { tag in
+                            app.router.search(tag)
+                        }
                     }
                 }
 
@@ -323,3 +320,10 @@ struct CollectionDetailView: View {
         return "\(max(mins, 1)) min"
     }
 }
+
+#if DEBUG
+#Preview(traits: .fixedLayout(width: 960, height: 720)) {
+    @Previewable @State var app = AppController.preview()
+    CollectionDetailView(playlist: PreviewData.playlist, app: app)
+}
+#endif

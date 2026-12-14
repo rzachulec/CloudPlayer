@@ -222,3 +222,10 @@ struct SettingsView: View {
         return ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
     }
 }
+
+#if DEBUG
+#Preview(traits: .fixedLayout(width: 720, height: 800)) {
+    @Previewable @State var app = AppController.preview(nowPlaying: nil)
+    SettingsView(app: app, onSignOut: {})
+}
+#endif

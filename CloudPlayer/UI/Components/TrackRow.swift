@@ -80,13 +80,9 @@ struct NativeTrackRow: View {
                     .buttonStyle(.plain)
 
                     if let genre = track.genre, !genre.isEmpty, mode == .waveform {
-                        Text("#\(genre)")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(.quaternary.opacity(0.7), in: Capsule())
-                            .lineLimit(1)
+                        HashtagButton(tag: genre, style: .row) { tag in
+                            app.router.search(tag)
+                        }
                     }
                 }
 
@@ -298,3 +294,38 @@ func formatCompactCount(_ n: Int) -> String {
     if n >= 1_000 { return String(format: "%.1fK", Double(n) / 1_000) }
     return "\(n)"
 }
+
+#if DEBUG
+#Preview("Rows") {
+    @Previewable @State var app = AppController.preview()
+    VStack(spacing: 2) {
+        ForEach(PreviewData.tracks.prefix(4)) { track in
+            NativeTrackRow(track: track, app: app) {}
+        }
+    }
+    .padding(20)
+    .frame(width: 720)
+}
+
+#Preview("Waveform rows") {
+    @Previewable @State var app = AppController.preview()
+    VStack(spacing: 6) {
+        ForEach(PreviewData.tracks.prefix(3)) { track in
+            NativeTrackRow(track: track, app: app, mode: .waveform) {}
+        }
+    }
+    .padding(20)
+    .frame(width: 720)
+}
+
+#Preview("Tiles") {
+    @Previewable @State var app = AppController.preview()
+    LazyVGrid(columns: [GridItem(.adaptive(minimum: 165, maximum: 220), spacing: 18)], spacing: 18) {
+        ForEach(PreviewData.tracks) { track in
+            NativeMediaTile(track: track, app: app) {}
+        }
+    }
+    .padding(20)
+    .frame(width: 800)
+}
+#endif

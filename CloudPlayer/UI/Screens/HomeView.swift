@@ -288,3 +288,14 @@ private struct CardPlayGlass: ViewModifier {
         }
     }
 }
+
+#if DEBUG
+#Preview("Playlist cards") {
+    @Previewable @State var app = AppController.preview()
+    HStack(alignment: .top, spacing: 18) {
+        PlaylistCard(playlist: PreviewData.playlist, app: app, fixedSize: 180)
+        PlaylistCard(playlist: PreviewData.playlist, app: app, fixedSize: 140)
+    }
+    .padding(20)
+}
+#endif
