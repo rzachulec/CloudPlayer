@@ -452,6 +452,10 @@ private struct FocusBackdrop: View, Equatable {
     }
 
     var body: some View {
+        let shaderTracker = ShaderLifecycleTracker.shared
+        let effectivePaused = reduceMotion || !shaderTracker.isForeground
+        let recoveryGen = shaderTracker.recoveryGeneration
+
         ZStack {
             colorScheme == .dark ? Color.black : Color.white
             if let url {
@@ -469,7 +473,8 @@ private struct FocusBackdrop: View, Equatable {
                                 image: image,
                                 source: state.imageContainer?.image,
                                 url: url,
-                                paused: reduceMotion,
+                                paused: effectivePaused,
+                                recoveryGeneration: recoveryGen,
                                 coverSource: coverState.imageContainer?.image,
                                 coverFrame: coverFrame,
                                 coverRadius: coverRadius,
@@ -498,6 +503,7 @@ private struct FocusBackdrop: View, Equatable {
             )
         }
         .drawingGroup(opaque: true)
+        .id(recoveryGen)
         .ignoresSafeArea()
     }
 }
@@ -832,6 +838,7 @@ private struct FoldField: View {
     let source: NSImage?
     let url: URL
     let paused: Bool
+    let recoveryGeneration: Int
     /// Cover bitmap to embed (nil until loaded), where it sits, and when it came to rest. The
     /// embedded copy fades in over 0.4 s from then, matching the cover view's fade-out above it.
     let coverSource: NSImage?
@@ -932,16 +939,18 @@ private struct FoldField: View {
                 }
             }
         }
-        .task(id: url) {
+        .task(id: "\(url.absoluteString)#\(recoveryGeneration)") {
             // If the bitmap can't be read, fall back to the colour image so the backdrop still shows.
             guard let source,
                   let made = await Task.detached(priority: .userInitiated, operation: { FoldShape.make(from: source) }).value
             else {
                 shape = image
+                ShaderLifecycleTracker.shared.markFailed(reason: "mac-fold-shape-fallback")
                 return
             }
             decisiveness = made.decisiveness
             shape = Image(decorative: made.image, scale: 1)
+            ShaderLifecycleTracker.shared.markReady()
         }
         .task(id: pulseTrack?.id) {
             pulse = nil
@@ -949,7 +958,7 @@ private struct FoldField: View {
                   let waveform = await WaveformCache.shared.waveform(for: url) else { return }
             pulse = FocusPulse(waveform: waveform, duration: Double(pulseTrack.fullDuration ?? pulseTrack.duration) / 1000)
         }
-        .task(id: coverSource.map(ObjectIdentifier.init)) {
+        .task(id: "\(coverSource.map { ObjectIdentifier($0).hashValue } ?? 0)#\(recoveryGeneration)") {
             coverAtlas = nil
             coverAtlasAt = nil
             guard let coverSource,
@@ -958,6 +967,14 @@ private struct FoldField: View {
             coverAtlasWidth = Float(made.width)
             coverAtlas = Image(decorative: made, scale: 1)
             coverAtlasAt = Date()
+        }
+        .onChange(of: paused) { _, isPaused in
+            if !isPaused {
+                ShaderLifecycleTracker.shared.requestRecoveryIfNeeded(
+                    hasValidOutput: shape != nil,
+                    reason: "mac-fold-unpaused"
+                )
+            }
         }
         .preference(key: EmbeddedCoverReadyKey.self, value: coverAtlas != nil)
     }

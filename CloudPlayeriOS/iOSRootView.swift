@@ -33,9 +33,9 @@ struct iOSRootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: controller.toast)
-        .sheet(isPresented: $nav.showNowPlaying) {
+        .fullScreenCover(isPresented: $nav.showNowPlaying) {
             iOSNowPlayingSheet(controller: controller, nav: nav)
-                .presentationDragIndicator(.visible)
+                .presentationBackground(.clear)
         }
         .sheet(isPresented: $nav.showSettings) {
             iOSSettingsView(controller: controller)

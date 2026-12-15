@@ -1,6 +1,7 @@
 import CoreImage
 import Metal
 import Nuke
+import os
 import SwiftUI
 import UIKit
 
@@ -44,10 +45,16 @@ final class iOSFoldBackdropRenderer: @unchecked Sendable {
         var pad0: Float = 0
     }
 
-    private let device: MTLDevice?
-    private let commandQueue: MTLCommandQueue?
-    private let pipeline: MTLComputePipelineState?
-    private let ciContext: CIContext
+    private struct MetalResources {
+        var device: MTLDevice?
+        var commandQueue: MTLCommandQueue?
+        var pipeline: MTLComputePipelineState?
+        var ciContext: CIContext?
+        var warmedCoreImage: Bool = false
+    }
+
+    private let resourcesLock = OSAllocatedUnfairLock<MetalResources>(initialState: MetalResources())
+    private let pendingPrewarmLock = OSAllocatedUnfairLock<URL?>(initialState: nil)
     private let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
     private let extendedSRGB = CGColorSpace(name: CGColorSpace.extendedSRGB)!
     private let cache: NSCache<NSString, CacheEntry> = {
@@ -68,32 +75,69 @@ final class iOSFoldBackdropRenderer: @unchecked Sendable {
     static let defaultPrewarmCoverRadius: CGFloat = 0.024
 
     private init() {
-        let dev = MTLCreateSystemDefaultDevice()
-        self.device = dev
-        let queue = dev?.makeCommandQueue()
-        self.commandQueue = queue
-
-        if let queue {
-            self.ciContext = CIContext(
-                mtlCommandQueue: queue,
-                options: [
-                    .workingFormat: CIFormat.RGBAh,
-                    .cacheIntermediates: false,
-                ]
-            )
-        } else {
-            self.ciContext = CIContext(options: [
-                .workingFormat: CIFormat.RGBAh,
-                .cacheIntermediates: false,
-            ])
+        Task { @MainActor [weak self] in
+            ShaderLifecycleTracker.shared.addForegroundHandler { [weak self] in
+                self?.flushDeferredWorkOnForeground()
+            }
         }
+    }
 
-        if let dev,
-           let library = try? dev.makeLibrary(source: Self.metalSource, options: nil),
-           let fn = library.makeFunction(name: "renderFoldBackdrop") {
-            self.pipeline = try? dev.makeComputePipelineState(function: fn)
-        } else {
-            self.pipeline = nil
+    private func ensureResources() -> (MTLDevice, MTLCommandQueue, MTLComputePipelineState, CIContext)? {
+        resourcesLock.withLock { res in
+            if let d = res.device, let q = res.commandQueue, let p = res.pipeline, let ci = res.ciContext {
+                return (d, q, p, ci)
+            }
+            let dev = res.device ?? MTLCreateSystemDefaultDevice()
+            res.device = dev
+            guard let dev else { return nil }
+
+            let queue = res.commandQueue ?? dev.makeCommandQueue()
+            res.commandQueue = queue
+            guard let queue else { return nil }
+
+            if res.ciContext == nil {
+                res.ciContext = CIContext(
+                    mtlCommandQueue: queue,
+                    options: [
+                        .workingFormat: CIFormat.RGBAh,
+                        .cacheIntermediates: false,
+                    ]
+                )
+            }
+
+            if res.pipeline == nil,
+               let library = try? dev.makeLibrary(source: Self.metalSource, options: nil),
+               let fn = library.makeFunction(name: "renderFoldBackdrop") {
+                res.pipeline = try? dev.makeComputePipelineState(function: fn)
+            }
+
+            guard let pipeline = res.pipeline, let ci = res.ciContext else { return nil }
+            return (dev, queue, pipeline, ci)
+        }
+    }
+
+    private func resetPipelineForRecovery() {
+        resourcesLock.withLock { res in
+            res.pipeline = nil
+            res.commandQueue = nil
+            res.ciContext = nil
+            res.warmedCoreImage = false
+        }
+    }
+
+    private func flushDeferredWorkOnForeground() {
+        let pendingURL = pendingPrewarmLock.withLock { url -> URL? in
+            let current = url
+            url = nil
+            return current
+        }
+        Task.detached(priority: .utility) {
+            guard ShaderLifecycleTracker.isGPUAllowed else { return }
+            let renderer = iOSFoldBackdropRenderer.shared
+            renderer.warmUpCoreImageBlurIfNeeded()
+            if let pendingURL {
+                Self.prewarm(artworkURL: pendingURL)
+            }
         }
     }
 
@@ -102,6 +146,11 @@ final class iOSFoldBackdropRenderer: @unchecked Sendable {
     static func warmUp() {
         Task.detached(priority: .utility) {
             try? await Task.sleep(for: .milliseconds(250))
+            guard ShaderLifecycleTracker.isGPUAllowed else {
+                await MainActor.run { ShaderLifecycleTracker.shared.markDeferredInBackground(reason: "warmup-bg") }
+                return
+            }
+            await MainActor.run { ShaderLifecycleTracker.shared.markWarming() }
             let renderer = iOSFoldBackdropRenderer.shared
             renderer.warmUpCoreImageBlurIfNeeded()
         }
@@ -113,9 +162,23 @@ final class iOSFoldBackdropRenderer: @unchecked Sendable {
         guard let artworkURL else { return }
         let urlKey = artworkURL.absoluteString
         if shared.cachedFallback(for: urlKey) != nil { return }
+        guard ShaderLifecycleTracker.isGPUAllowed else {
+            shared.pendingPrewarmLock.withLock { $0 = artworkURL }
+            Task { @MainActor in
+                ShaderLifecycleTracker.shared.markDeferredInBackground(reason: "prewarm-bg")
+            }
+            return
+        }
         Task.detached(priority: .utility) {
             try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled else { return }
+            guard ShaderLifecycleTracker.isGPUAllowed else {
+                iOSFoldBackdropRenderer.shared.pendingPrewarmLock.withLock { $0 = artworkURL }
+                await MainActor.run {
+                    ShaderLifecycleTracker.shared.markDeferredInBackground(reason: "prewarm-bg-late")
+                }
+                return
+            }
             let renderer = iOSFoldBackdropRenderer.shared
             if renderer.cachedFallback(for: urlKey) != nil { return }
             let sourceImage: UIImage?
@@ -137,6 +200,20 @@ final class iOSFoldBackdropRenderer: @unchecked Sendable {
     }
 
     private func warmUpCoreImageBlurIfNeeded() {
+        guard ShaderLifecycleTracker.isGPUAllowed else { return }
+        guard let (_, _, _, ciContext) = ensureResources() else {
+            Task { @MainActor in
+                ShaderLifecycleTracker.shared.markFailed(reason: "ios-pipeline-init-failed")
+            }
+            return
+        }
+        let alreadyWarmed = resourcesLock.withLock { res -> Bool in
+            if res.warmedCoreImage { return true }
+            res.warmedCoreImage = true
+            return false
+        }
+        guard !alreadyWarmed else { return }
+
         // Trigger Core Image's lazy CIGaussianBlur Metal shader compile on a tiny 16×16 image once.
         let rect = CGRect(x: 0, y: 0, width: 16, height: 16)
         let solid = CIImage(color: .gray).cropped(to: rect)
@@ -152,6 +229,9 @@ final class iOSFoldBackdropRenderer: @unchecked Sendable {
             format: .RGBA8,
             colorSpace: srgb
         )
+        Task { @MainActor in
+            ShaderLifecycleTracker.shared.markReady()
+        }
     }
 
     func cached(for key: String) -> Rendered? {
@@ -173,18 +253,33 @@ final class iOSFoldBackdropRenderer: @unchecked Sendable {
         normalizedCoverRadius: CGFloat
     ) -> Rendered? {
         if let hit = cached(for: cacheKey) {
+            Task { @MainActor in ShaderLifecycleTracker.shared.markReady() }
             return hit
         }
+        guard ShaderLifecycleTracker.isGPUAllowed else {
+            Task { @MainActor in
+                ShaderLifecycleTracker.shared.markDeferredInBackground(reason: "render-skipped-bg")
+            }
+            return nil
+        }
         guard let cg = source.cgImage,
-              let device,
-              let commandQueue,
-              let pipeline else {
+              let (device, commandQueue, pipeline, ciContext) = ensureResources() else {
+            Task { @MainActor in
+                ShaderLifecycleTracker.shared.markFailed(reason: "ios-metal-resources-unavailable")
+            }
             return nil
         }
 
-        let clampedAspect = min(max(aspectRatio, 0.5), 2.4)
-        let outWidth = 260
-        let outHeight = max(260, min(650, Int((CGFloat(outWidth) * clampedAspect).rounded())))
+        let clampedAspect = min(max(aspectRatio, 0.35), 2.6)
+        let outWidth: Int
+        let outHeight: Int
+        if clampedAspect >= 1.0 {
+            outWidth = 260
+            outHeight = min(680, Int((CGFloat(outWidth) * clampedAspect).rounded()))
+        } else {
+            outHeight = 260
+            outWidth = min(680, Int((CGFloat(outHeight) / clampedAspect).rounded()))
+        }
 
         let edgeSide = 128
         let texSide = 240
@@ -231,7 +326,7 @@ final class iOSFoldBackdropRenderer: @unchecked Sendable {
             .applyingGaussianBlur(sigma: 6.5)
             .cropped(to: shapeRect)
 
-        let stats = measureBrightness(of: shapeCI, extent: shapeRect)
+        let stats = measureBrightness(of: shapeCI, extent: shapeRect, using: ciContext)
 
         // 4. Allocate compact GPU textures.
         let edgeDesc = MTLTextureDescriptor.texture2DDescriptor(
@@ -330,7 +425,20 @@ final class iOSFoldBackdropRenderer: @unchecked Sendable {
         cmd.commit()
         cmd.waitUntilCompleted()
 
-        guard cmd.status == .completed else { return nil }
+        guard cmd.status == .completed else {
+            let errText = cmd.error?.localizedDescription ?? "status=\(cmd.status.rawValue)"
+            if ShaderLifecycleTracker.isGPUAllowed {
+                resetPipelineForRecovery()
+                Task { @MainActor in
+                    ShaderLifecycleTracker.shared.markFailed(reason: "ios-cmd-\(errText)")
+                }
+            } else {
+                Task { @MainActor in
+                    ShaderLifecycleTracker.shared.markDeferredInBackground(reason: "ios-cmd-bg-\(errText)")
+                }
+            }
+            return nil
+        }
 
         let bytesPerRow = outWidth * 4
         var data = Data(count: bytesPerRow * outHeight)
@@ -367,10 +475,13 @@ final class iOSFoldBackdropRenderer: @unchecked Sendable {
         if let urlKey {
             fallbackCache.setObject(entry, forKey: urlKey as NSString)
         }
+        Task { @MainActor in
+            ShaderLifecycleTracker.shared.markReady()
+        }
         return result
     }
 
-    private func measureBrightness(of image: CIImage, extent: CGRect) -> (decisiveness: Float, meanLuma: Double) {
+    private func measureBrightness(of image: CIImage, extent: CGRect, using ciContext: CIContext) -> (decisiveness: Float, meanLuma: Double) {
         let n = 24
         let small = image.transformed(by: CGAffineTransform(
             scaleX: CGFloat(n) / extent.width,
