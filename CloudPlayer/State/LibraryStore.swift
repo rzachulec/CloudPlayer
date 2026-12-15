@@ -142,6 +142,7 @@ final class LibraryStore {
         Task { [weak self] in
             guard let self else { return }
             do {
+#if os(macOS)
                 do {
                     if Self.skipAPIFollow, profileURL != nil {
                         throw SoundCloudAPIError.httpStatus(403, "skipped: api-v2 recently rejected follows")
@@ -163,6 +164,13 @@ final class LibraryStore {
                         !wasFollowing, userID: userID, profileURL: profileURL, oauthToken: token
                     )
                 }
+#else
+                if wasFollowing {
+                    try await self.api.unfollowUser(userID: userID)
+                } else {
+                    try await self.api.followUser(userID: userID)
+                }
+#endif
                 completion?(true)
             } catch {
                 self.logger.error("Follow toggle failed for user \(userID): \(error.localizedDescription, privacy: .public)")

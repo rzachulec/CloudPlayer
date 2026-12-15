@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
 import Foundation
 import Nuke
 import Observation
@@ -36,7 +40,9 @@ final class AppController {
     let downloads: DownloadStore
     let exporter: TrackExporter
     let router: AppRouter
+#if os(macOS)
     let updater: AppUpdater
+#endif
     let playbackPersistence: PlaybackPersistence
 
     private(set) var currentUser: SCUser?
@@ -140,7 +146,9 @@ final class AppController {
         self.downloads = DownloadStore(api: client, downloader: audioDownloader)
         self.exporter = TrackExporter(api: client, downloader: audioDownloader)
         self.router = AppRouter(initial: .likes)
+#if os(macOS)
         self.updater = AppUpdater()
+#endif
         self.playbackPersistence = PlaybackPersistence(audio: audio)
         self.audio.onTrackStarted = { [weak self] track in
             self?.recordTrackPlayed(track)
@@ -214,7 +222,9 @@ final class AppController {
             }
         }
         installLifecycleObservers()
+#if os(macOS)
         updater.start()
+#endif
     }
 
     // MARK: - Background token renewal
@@ -261,12 +271,21 @@ final class AppController {
         let rearm: @Sendable (Notification) -> Void = { [weak self] _ in
             Task { @MainActor in self?.scheduleTokenRefresh() }
         }
+#if os(macOS)
         lifecycleObservers = [
             NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.didWakeNotification, object: nil, queue: .main, using: rearm),
             NotificationCenter.default.addObserver(
                 forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main, using: rearm),
         ]
+#elseif os(iOS)
+        lifecycleObservers = [
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main, using: rearm),
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main, using: rearm),
+        ]
+#endif
     }
 
     /// A request got a 401 that token refresh couldn't fix. Confirm against `/me` before signing out,
@@ -487,7 +506,9 @@ final class AppController {
         playlists.reset()
         playlistEditor = nil
         exportRequest = nil
+#if os(macOS)
         FollowWebBridge.forgetDeviceCookie()
+#endif
         router.reset(to: .likes)
         trackCommentsCache.removeAll()
         trackCommentsInFlight.removeAll()

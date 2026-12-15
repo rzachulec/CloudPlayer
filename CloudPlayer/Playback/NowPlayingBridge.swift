@@ -1,4 +1,10 @@
+#if os(macOS)
 import AppKit
+private typealias PlatformImage = NSImage
+#elseif os(iOS)
+import UIKit
+private typealias PlatformImage = UIImage
+#endif
 import Foundation
 import MediaPlayer
 import Nuke
@@ -63,7 +69,9 @@ final class NowPlayingBridge {
         let center = MPNowPlayingInfoCenter.default()
         guard let track else {
             center.nowPlayingInfo = nil
+#if os(macOS)
             center.playbackState = .stopped
+#endif
             currentArtworkTrackID = nil
             currentArtwork = nil
             return
@@ -81,7 +89,9 @@ final class NowPlayingBridge {
             info[MPMediaItemPropertyArtwork] = art
         }
         center.nowPlayingInfo = info
+#if os(macOS)
         center.playbackState = isPlaying ? .playing : .paused
+#endif
 
         if currentArtworkTrackID != track.id {
             currentArtworkTrackID = track.id
@@ -97,7 +107,9 @@ final class NowPlayingBridge {
         currentArtwork = nil
         let center = MPNowPlayingInfoCenter.default()
         center.nowPlayingInfo = nil
+#if os(macOS)
         center.playbackState = .stopped
+#endif
     }
 
     private func fetchArtwork(for track: SCTrack) {
@@ -117,7 +129,7 @@ final class NowPlayingBridge {
         }
     }
 
-    private func applyArtwork(_ image: NSImage, for trackID: Int) {
+    private func applyArtwork(_ image: PlatformImage, for trackID: Int) {
         guard currentArtworkTrackID == trackID else { return }
         let size = image.size
         let art = MPMediaItemArtwork(boundsSize: size) { _ in image }

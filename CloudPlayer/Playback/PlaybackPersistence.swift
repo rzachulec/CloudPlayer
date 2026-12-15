@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
 import Foundation
 import OSLog
 
@@ -134,11 +138,19 @@ final class PlaybackPersistence {
     private var lastSaveDate: Date?
     private var observers: [NSObjectProtocol] = []
 
+    nonisolated private static var defaultUserName: String {
+#if os(macOS)
+        NSUserName()
+#else
+        "ios"
+#endif
+    }
+
     init(
         audio: AudioEngine,
         local: PlaybackStateStore = .local,
         shared: PlaybackStateStore = .shared,
-        userName: String = NSUserName(),
+        userName: String = PlaybackPersistence.defaultUserName,
         defaults: UserDefaults = .standard
     ) {
         self.audio = audio
@@ -164,6 +176,7 @@ final class PlaybackPersistence {
         audio.onStateChanged = { [weak self] in self?.scheduleSave() }
         startPositionLoop()
 
+#if os(macOS)
         let ws = NSWorkspace.shared.notificationCenter
         observers = [
             // Fast user switching: hand over when leaving, pick up when coming back.
@@ -174,6 +187,17 @@ final class PlaybackPersistence {
                 MainActor.assumeIsolated { self?.sessionDidBecomeActive() }
             },
         ]
+#elseif os(iOS)
+        let nc = NotificationCenter.default
+        observers = [
+            nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.saveNow() }
+            },
+            nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.saveNow() }
+            },
+        ]
+#endif
     }
 
     /// Call on quit (also runs before an in-app update relaunch).

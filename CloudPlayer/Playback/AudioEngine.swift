@@ -57,6 +57,10 @@ final class AudioEngine {
 
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+#if os(iOS)
+    private var interruptionObserver: NSObjectProtocol?
+    private var routeChangeObserver: NSObjectProtocol?
+#endif
     private var statusObservation: NSKeyValueObservation?
     private var likelyToKeepUpObservation: NSKeyValueObservation?
     private var bufferEmptyObservation: NSKeyValueObservation?
@@ -103,6 +107,9 @@ final class AudioEngine {
         self.standbyPlayer.automaticallyWaitsToMinimizeStalling = true
 
         setupObservers()
+#if os(iOS)
+        configureAudioSession()
+#endif
         nowPlaying.registerCommands(
             onPlay: { [weak self] in self?.play() },
             onPause: { [weak self] in self?.pause() },
@@ -126,18 +133,85 @@ final class AudioEngine {
                 self.next(manual: false)
             }
         }
+#if os(iOS)
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self,
+                      let typeValue = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
+                switch type {
+                case .began:
+                    self.pause()
+                case .ended:
+                    let optionsValue = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                    let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
+                    if options.contains(.shouldResume) {
+                        self.play()
+                    }
+                @unknown default:
+                    break
+                }
+            }
+        }
+        routeChangeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self,
+                      let reasonValue = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                      let reason = AVAudioSession.RouteChangeReason(rawValue: reasonValue),
+                      reason == .oldDeviceUnavailable else { return }
+                self.pause()
+            }
+        }
+#endif
     }
 
+#if os(iOS)
+    private static let audioSessionQueue = DispatchQueue(label: "local.cloudplayer.audiosession", qos: .userInitiated)
+
+    private func configureAudioSession() {
+        let log = logger
+        Self.audioSessionQueue.async {
+            let session = AVAudioSession.sharedInstance()
+            do {
+                try session.setCategory(.playback, mode: .default)
+                try session.setActive(true)
+            } catch {
+                log.error("AVAudioSession setup failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    private func activateAudioSessionAsync() {
+        Self.audioSessionQueue.async {
+            try? AVAudioSession.sharedInstance().setActive(true)
+        }
+    }
+#endif
+
     private func attachPlayerObservers() {
+#if os(iOS)
+        let interval = CMTime(seconds: 0.2, preferredTimescale: 600)
+#else
         let interval = CMTime(seconds: 1.0 / 30.0, preferredTimescale: 600)
+#endif
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
                 guard let self, !self.isScrubbing else { return }
                 let secs = time.seconds
-                if secs.isFinite, secs >= 0 {
+                if secs.isFinite, secs >= 0, abs(self.position - secs) >= 0.01 {
                     self.position = secs
                 }
-                if let itemDur = self.player.currentItem?.duration.seconds, itemDur.isFinite, itemDur > 0 {
+                if let itemDur = self.player.currentItem?.duration.seconds,
+                   itemDur.isFinite, itemDur > 0,
+                   abs(self.duration - itemDur) >= 0.05 {
                     self.duration = itemDur
                 }
                 self.updateAudioPriority()
@@ -216,6 +290,9 @@ final class AudioEngine {
 
     func play() {
         guard let track = currentTrack else { return }
+#if os(iOS)
+        activateAudioSessionAsync()
+#endif
         if player.currentItem == nil, !isBuffering {
             // Restored session: the stream is resolved only now (stream URLs expire).
             startTrack(track, at: position, recordHistory: false)

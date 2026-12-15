@@ -3,8 +3,14 @@ name: CI & Nightly Stage
 on:
   pull_request:
     branches: [main]
+    paths-ignore:
+      - 'CloudPlayeriOS/**'
+      - 'CloudPlayer.xcodeproj/xcshareddata/xcschemes/CloudPlayeriOS.xcscheme'
   push:
     branches: [main]
+    paths-ignore:
+      - 'CloudPlayeriOS/**'
+      - 'CloudPlayer.xcodeproj/xcshareddata/xcschemes/CloudPlayeriOS.xcscheme'
   workflow_dispatch:
 
 permissions:

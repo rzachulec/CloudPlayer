@@ -6,6 +6,11 @@ struct WaveformView: View {
     let progress: Double       // 0...1 (0 if not currently playing)
     let isActive: Bool
     var height: CGFloat = 34
+    var playedColor: Color = .accentColor
+    var unplayedColor: Color? = nil
+    var commentFractions: [Double] = []
+    var activeCommentFraction: Double? = nil
+    var onScrubChange: ((Double?) -> Void)? = nil
     var onSeek: ((Double) -> Void)?
 
     @State private var waveform: SCWaveform?
@@ -24,16 +29,18 @@ struct WaveformView: View {
             Canvas { ctx, size in
                 let totalBars = bars.count
                 guard totalBars > 0 else { return }
-                let playedColor = Color.accentColor
-                let hoverColor = Color.accentColor.opacity(0.42)
-                let unplayedColor = Color.primary.opacity(waveform == nil ? 0.10 : (isActive ? 0.24 : 0.18))
+                let playedColor = self.playedColor
+                let hoverColor = self.playedColor.opacity(0.42)
+                let unplayedColor = self.unplayedColor ?? Color.primary.opacity(waveform == nil ? 0.10 : (isActive ? 0.24 : 0.18))
 
                 var allBarsPath = Path()
+                let markerArea: CGFloat = commentFractions.isEmpty ? 0 : 7
+                let barAreaHeight = max(size.height - markerArea, 8)
                 for i in 0..<totalBars {
                     let amp = bars[i]
-                    let h = max(3, CGFloat(amp) * size.height)
+                    let h = max(3, CGFloat(amp) * barAreaHeight)
                     let x = CGFloat(i) * step
-                    let y = size.height - h
+                    let y = barAreaHeight - h
                     allBarsPath.addRoundedRect(
                         in: CGRect(x: x, y: y, width: barWidth, height: h),
                         cornerSize: CGSize(width: 1.25, height: 1.25)
@@ -46,7 +53,7 @@ struct WaveformView: View {
                 // Hover preview fill (sub-pixel clipped)
                 if let hf = hoverFraction, hf > 0 {
                     ctx.drawLayer { layer in
-                        layer.clip(to: Path(CGRect(x: 0, y: 0, width: size.width * CGFloat(hf), height: size.height)))
+                        layer.clip(to: Path(CGRect(x: 0, y: 0, width: size.width * CGFloat(hf), height: barAreaHeight)))
                         layer.fill(allBarsPath, with: .color(hoverColor))
                     }
                 }
@@ -54,8 +61,26 @@ struct WaveformView: View {
                 // Active played fill (sub-pixel clipped for silky gradual fill)
                 if isActive, displayProgress > 0 {
                     ctx.drawLayer { layer in
-                        layer.clip(to: Path(CGRect(x: 0, y: 0, width: size.width * CGFloat(displayProgress), height: size.height)))
+                        layer.clip(to: Path(CGRect(x: 0, y: 0, width: size.width * CGFloat(displayProgress), height: barAreaHeight)))
                         layer.fill(allBarsPath, with: .color(playedColor))
+                    }
+                }
+
+                // Timed comment markers along the baseline
+                if !commentFractions.isEmpty {
+                    let markerY = barAreaHeight + markerArea * 0.55
+                    let baseDotSize: CGFloat = 2.6
+                    let activeDotSize: CGFloat = 4.6
+                    for frac in commentFractions {
+                        let clamped = min(max(frac, 0), 1)
+                        let cx = CGFloat(clamped) * (size.width - activeDotSize) + activeDotSize * 0.5
+                        let isSelected = activeCommentFraction.map { abs($0 - clamped) < 0.002 } ?? false
+                        let d = isSelected ? activeDotSize : baseDotSize
+                        let dotRect = CGRect(x: cx - d * 0.5, y: markerY - d * 0.5, width: d, height: d)
+                        let color = isSelected
+                            ? playedColor
+                            : (clamped <= displayProgress ? playedColor.opacity(0.65) : unplayedColor.opacity(1.5))
+                        ctx.fill(Path(ellipseIn: dotRect), with: .color(color))
                     }
                 }
             }
@@ -72,12 +97,15 @@ struct WaveformView: View {
                 DragGesture(minimumDistance: 0)
                     .onChanged { v in
                         guard onSeek != nil else { return }
-                        dragFraction = min(max(v.location.x / max(geo.size.width, 1), 0), 1)
+                        let f = min(max(v.location.x / max(geo.size.width, 1), 0), 1)
+                        dragFraction = f
+                        onScrubChange?(f)
                     }
                     .onEnded { v in
                         guard let onSeek else { return }
                         let f = min(max(v.location.x / max(geo.size.width, 1), 0), 1)
                         dragFraction = nil
+                        onScrubChange?(nil)
                         onSeek(f)
                     }
             )
@@ -98,7 +126,7 @@ struct WaveformView: View {
     }
 }
 
-#if DEBUG
+#if DEBUG && os(macOS)
 #Preview {
     VStack(spacing: 18) {
         WaveformView(url: PreviewData.track.waveformURL, progress: 0.35, isActive: true, height: 48)

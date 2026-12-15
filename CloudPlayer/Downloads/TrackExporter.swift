@@ -18,8 +18,13 @@ struct ExportOptions: Sendable {
                 return url
             }
         }
+#if os(macOS)
         return FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
+#else
+        return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+#endif
     }
 
     static var defaultFormat: ExportAudioFormat {
