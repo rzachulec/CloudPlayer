@@ -10,6 +10,7 @@ struct CloudPlayeriOSApp: App {
             iOSRootView(controller: controller)
                 .task {
                     controller.start()
+                    iOSFoldBackdropRenderer.warmUp()
                 }
         }
         .onChange(of: scenePhase) { _, newPhase in

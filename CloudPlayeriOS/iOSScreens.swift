@@ -9,8 +9,12 @@ struct iOSHomeView: View {
 
     @State private var selections: [SCMixedSelection] = []
     @State private var historyTracks: [SCTrack] = []
+    @State private var hasLoadedOnce = false
     @State private var isLoading = false
     @State private var error: String?
+
+    private static let selectionsCacheKey = "ios.home.selections:v1"
+    private static let historyCacheKey = "ios.home.history:v1"
 
     private var recentTracks: [SCTrack] {
         var seen = Set<Int>()
@@ -22,11 +26,16 @@ struct iOSHomeView: View {
         return merged
     }
 
+    private var isBootstrapping: Bool {
+        !hasLoadedOnce && selections.isEmpty
+    }
+
     var body: some View {
         let recent = recentTracks
         NavigationStack(path: $nav.homePath) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 28) {
+                    // Shelf 1: Hero selection (or matching 220×220 skeleton scaffold so lower shelves never jump)
                     if let firstSelection = selections.first {
                         let heroPlaylists = playlists(in: firstSelection)
                         if !heroPlaylists.isEmpty {
@@ -50,62 +59,79 @@ struct iOSHomeView: View {
                                 }
                             }
                         }
+                    } else if isBootstrapping {
+                        iOSHomeHeroSkeletonShelf()
                     }
 
-                    if !recent.isEmpty {
+                    // Shelf 2: Recently Played (stays anchored in slot 2; fills remaining slots with skeletons while loading)
+                    if !recent.isEmpty || isBootstrapping {
                         VStack(alignment: .leading, spacing: 12) {
-                            NavigationLink {
-                                iOSHistoryView(controller: controller, nav: nav)
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text("Recently Played")
-                                        .font(.title2.weight(.bold))
-                                        .foregroundStyle(.primary)
-                                    Image(systemName: "chevron.right")
-                                        .font(.subheadline.weight(.bold))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .padding(.horizontal, 16)
-                            }
-                            .buttonStyle(.plain)
-
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                LazyHStack(alignment: .top, spacing: 14) {
-                                    ForEach(recent.prefix(14)) { track in
-                                        iOSTrackCard(controller: controller, track: track) {
-                                            iOSHaptics.light()
-                                            controller.audio.play(track: track, inContext: recent, contextTitle: "Recently Played")
-                                        }
+                            if !recent.isEmpty {
+                                NavigationLink {
+                                    iOSHistoryView(controller: controller, nav: nav)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text("Recently Played")
+                                            .font(.title2.weight(.bold))
+                                            .foregroundStyle(.primary)
+                                        Image(systemName: "chevron.right")
+                                            .font(.subheadline.weight(.bold))
+                                            .foregroundStyle(.secondary)
                                     }
-                                }
-                                .padding(.horizontal, 16)
-                            }
-                        }
-                    }
-
-                    ForEach(Array(selections.dropFirst())) { selection in
-                        let items = playlists(in: selection)
-                        if !items.isEmpty {
-                            VStack(alignment: .leading, spacing: 12) {
-                                Text(selection.title)
-                                    .font(.title2.weight(.bold))
                                     .padding(.horizontal, 16)
+                                }
+                                .buttonStyle(.plain)
 
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     LazyHStack(alignment: .top, spacing: 14) {
-                                        ForEach(items, id: \.stableID) { playlist in
-                                            NavigationLink {
-                                                iOSPlaylistDetailView(controller: controller, playlist: playlist, nav: nav)
-                                            } label: {
-                                                iOSPlaylistCard(playlist: playlist)
+                                        ForEach(recent.prefix(14)) { track in
+                                            iOSTrackCard(controller: controller, track: track) {
+                                                iOSHaptics.light()
+                                                controller.audio.play(track: track, inContext: recent, contextTitle: "Recently Played")
                                             }
-                                            .buttonStyle(.plain)
+                                        }
+                                        if isBootstrapping && recent.count < 4 {
+                                            ForEach(0..<(4 - recent.count), id: \.self) { _ in
+                                                iOSHomeCardSkeleton()
+                                            }
                                         }
                                     }
                                     .padding(.horizontal, 16)
                                 }
+                            } else {
+                                iOSHomeCardSkeletonShelf(titleWidth: 158)
                             }
                         }
+                    }
+
+                    // Shelf 3+: Additional discovery selections (or skeleton shelf while bootstrapping)
+                    if selections.count > 1 {
+                        ForEach(Array(selections.dropFirst())) { selection in
+                            let items = playlists(in: selection)
+                            if !items.isEmpty {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    Text(selection.title)
+                                        .font(.title2.weight(.bold))
+                                        .padding(.horizontal, 16)
+
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        LazyHStack(alignment: .top, spacing: 14) {
+                                            ForEach(items, id: \.stableID) { playlist in
+                                                NavigationLink {
+                                                    iOSPlaylistDetailView(controller: controller, playlist: playlist, nav: nav)
+                                                } label: {
+                                                    iOSPlaylistCard(playlist: playlist)
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                        }
+                                        .padding(.horizontal, 16)
+                                    }
+                                }
+                            }
+                        }
+                    } else if isBootstrapping {
+                        iOSHomeCardSkeletonShelf(titleWidth: 186)
                     }
 
                     if let error {
@@ -117,13 +143,10 @@ struct iOSHomeView: View {
                 }
                 .padding(.top, 8)
                 .padding(.bottom, 24)
+                .animation(.easeOut(duration: 0.25), value: isBootstrapping)
             }
+            .scrollDisabled(isBootstrapping && recent.isEmpty)
             .iOSMiniPlayerInset(hasTrack: controller.audio.hasTrack)
-            .overlay {
-                if isLoading && selections.isEmpty && historyTracks.isEmpty {
-                    ProgressView()
-                }
-            }
             .navigationTitle("Home")
             .iOSRouteDestinations(controller: controller, nav: nav)
             .toolbar {
@@ -141,8 +164,8 @@ struct iOSHomeView: View {
             }
             .refreshable { await load() }
             .task {
-                if selections.isEmpty && historyTracks.isEmpty {
-                    await load()
+                if !hasLoadedOnce {
+                    await loadCachedThenRefresh()
                 }
             }
         }
@@ -155,10 +178,26 @@ struct iOSHomeView: View {
         } ?? []
     }
 
+    private func loadCachedThenRefresh() async {
+        async let cachedSelections = controller.cache.load([SCMixedSelection].self, key: Self.selectionsCacheKey)
+        async let cachedHistory = controller.cache.load([SCTrack].self, key: Self.historyCacheKey)
+        let (diskSelections, diskHistory) = await (cachedSelections, cachedHistory)
+        if let diskSelections, !diskSelections.isEmpty, selections.isEmpty {
+            selections = diskSelections
+        }
+        if let diskHistory, !diskHistory.isEmpty, historyTracks.isEmpty {
+            historyTracks = diskHistory
+        }
+        await load()
+    }
+
     private func load() async {
         isLoading = true
         error = nil
-        defer { isLoading = false }
+        defer {
+            isLoading = false
+            hasLoadedOnce = true
+        }
         async let histTask = try? controller.api.fetchPlayHistory(limit: 20)
         async let mixTask: [SCMixedSelection]? = {
             do {
@@ -169,12 +208,100 @@ struct iOSHomeView: View {
             }
         }()
 
-        if let hist = await histTask {
+        let (hist, mix) = await (histTask, mixTask)
+
+        var newHistory: [SCTrack]?
+        if let hist {
             var seen = Set<Int>()
-            historyTracks = hist.collection.compactMap(\.track).filter { seen.insert($0.id).inserted }
+            newHistory = hist.collection.compactMap(\.track).filter { seen.insert($0.id).inserted }
         }
-        if let mix = await mixTask {
+
+        if let newHistory {
+            historyTracks = newHistory
+            await controller.cache.save(newHistory, key: Self.historyCacheKey)
+        }
+        if let mix {
             selections = mix
+            await controller.cache.save(mix, key: Self.selectionsCacheKey)
+        }
+    }
+}
+
+private struct iOSSkeletonPulse: ViewModifier {
+    @State private var dim = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(dim ? 0.42 : 0.92)
+            .onAppear {
+                withAnimation(.easeInOut(duration: 1.05).repeatForever(autoreverses: true)) {
+                    dim = true
+                }
+            }
+    }
+}
+
+private struct iOSHomeHeroSkeletonShelf: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(.secondary.opacity(0.18))
+                .frame(width: 172, height: 24)
+                .padding(.horizontal, 16)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(0..<3, id: \.self) { _ in
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(.secondary.opacity(0.16))
+                            .frame(width: 220, height: 220)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+            .allowsHitTesting(false)
+        }
+        .modifier(iOSSkeletonPulse())
+    }
+}
+
+private struct iOSHomeCardSkeleton: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(.secondary.opacity(0.16))
+                .frame(width: 152, height: 152)
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(.secondary.opacity(0.16))
+                .frame(width: 118, height: 13)
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(.secondary.opacity(0.12))
+                .frame(width: 82, height: 11)
+        }
+        .frame(width: 152, alignment: .leading)
+        .modifier(iOSSkeletonPulse())
+    }
+}
+
+private struct iOSHomeCardSkeletonShelf: View {
+    let titleWidth: CGFloat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(.secondary.opacity(0.18))
+                .frame(width: titleWidth, height: 24)
+                .padding(.horizontal, 16)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(0..<4, id: \.self) { _ in
+                        iOSHomeCardSkeleton()
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+            .allowsHitTesting(false)
         }
     }
 }

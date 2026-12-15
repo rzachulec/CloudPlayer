@@ -1,3 +1,4 @@
+import Nuke
 import NukeUI
 import SwiftUI
 import UIKit
@@ -12,21 +13,41 @@ struct iOSNowPlayingSheet: View {
     @State private var comments: [SCComment] = []
     @State private var timedComments: [SCComment] = []
     @State private var expandWaveform = false
+    @State private var coverFrame: CGRect = .zero
+
+    private static let pausedZoom: CGFloat = 0.82
 
     var body: some View {
         let audio = controller.audio
-        Group {
-            if let track = audio.currentTrack {
-                content(track: track, audio: audio)
-            } else {
-                ContentUnavailableView("Nothing Playing", systemImage: "music.note")
-                    .foregroundStyle(.white)
+        GeometryReader { rootGeo in
+            let sheetSize = rootGeo.size
+            let artworkSide: CGFloat = {
+                guard sheetSize.width > 1, sheetSize.height > 1 else { return 360 }
+                return min(sheetSize.width, max(250, sheetSize.height - 348))
+            }()
+            ZStack {
+                iOSNowPlayingVisualLayer(
+                    artworkURL: audio.currentTrack?.resolvedArtworkURL(size: .large),
+                    artworkSide: artworkSide,
+                    coverFrame: coverFrame,
+                    artworkDragOffset: artworkDragOffset,
+                    isPlaying: audio.isPlaying,
+                    pausedZoom: Self.pausedZoom
+                )
+
+                Group {
+                    if let track = audio.currentTrack {
+                        content(track: track, audio: audio, artworkSide: artworkSide)
+                    } else {
+                        ContentUnavailableView("Nothing Playing", systemImage: "music.note")
+                            .foregroundStyle(.white)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            iOSNowPlayingBackdrop(artworkURL: audio.currentTrack?.resolvedArtworkURL(size: .large))
-        }
+        .coordinateSpace(name: "nowPlayingSheet")
         .sheet(isPresented: $showQueue) {
             iOSQueueSheet(controller: controller, nav: nav)
                 .presentationDragIndicator(.visible)
@@ -69,7 +90,7 @@ struct iOSNowPlayingSheet: View {
         .preferredColorScheme(.dark)
     }
 
-    private func content(track: SCTrack, audio: AudioEngine) -> some View {
+    private func content(track: SCTrack, audio: AudioEngine, artworkSide: CGFloat) -> some View {
         let isLiked = controller.library.isLiked(track.id)
         let dlState = controller.downloads.state(forTrackID: track.id)
 
@@ -77,264 +98,263 @@ struct iOSNowPlayingSheet: View {
             if let ctx = audio.queue.contextTitle, !ctx.isEmpty {
                 Text(ctx)
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(.white.opacity(0.75))
                     .lineLimit(1)
-                    .padding(.top, 18)
+                    .padding(.top, 16)
+                    .padding(.horizontal, 24)
             } else {
-                Spacer().frame(height: 18)
+                Spacer().frame(height: 16)
             }
 
-            Spacer(minLength: 14)
+            Spacer(minLength: 4)
 
-            // Artwork
-            LazyImage(url: track.resolvedArtworkURL(size: .large)) { state in
-                if let image = state.image {
-                    image.resizable().scaledToFill()
-                } else {
-                    ZStack {
-                        Color.white.opacity(0.08)
-                        Image(systemName: "music.note")
-                            .font(.system(size: 52))
-                            .foregroundStyle(.white.opacity(0.5))
+            // Transparent layout slot + swipe-to-skip target; the visual artwork lives inside
+            // `iOSNowPlayingVisualLayer` so cover + folds backdrop zoom as ONE unified GPU layer.
+            Color.clear
+                .frame(width: artworkSide, height: artworkSide)
+                .contentShape(Rectangle())
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .named("nowPlayingSheet"))
+                } action: { newFrame in
+                    guard newFrame.width > 1, newFrame.height > 1 else { return }
+                    if abs(newFrame.minX - coverFrame.minX) > 2
+                        || abs(newFrame.minY - coverFrame.minY) > 2
+                        || abs(newFrame.width - coverFrame.width) > 2
+                        || abs(newFrame.height - coverFrame.height) > 2 {
+                        coverFrame = newFrame
                     }
                 }
-            }
-            .frame(maxWidth: 330, maxHeight: 330)
-            .aspectRatio(1, contentMode: .fit)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .shadow(color: .black.opacity(audio.isPlaying ? 0.42 : 0.24), radius: audio.isPlaying ? 26 : 14, y: 12)
-            .scaleEffect(audio.isPlaying ? 1.0 : 0.86)
-            .animation(.spring(response: 0.42, dampingFraction: 0.78), value: audio.isPlaying)
-            .offset(x: artworkDragOffset * 0.45)
-            .gesture(
-                DragGesture(minimumDistance: 30)
-                    .onChanged { value in
-                        if abs(value.translation.width) > abs(value.translation.height) {
-                            artworkDragOffset = value.translation.width
+                .gesture(
+                    DragGesture(minimumDistance: 30)
+                        .onChanged { value in
+                            if abs(value.translation.width) > abs(value.translation.height) {
+                                artworkDragOffset = value.translation.width
+                            }
                         }
-                    }
-                    .onEnded { value in
-                        let dx = value.translation.width
-                        withAnimation(.spring(duration: 0.25)) { artworkDragOffset = 0 }
-                        if dx < -65 {
-                            iOSHaptics.medium()
-                            audio.next()
-                        } else if dx > 65 {
-                            iOSHaptics.medium()
-                            audio.previous()
+                        .onEnded { value in
+                            let dx = value.translation.width
+                            withAnimation(.spring(duration: 0.25)) { artworkDragOffset = 0 }
+                            if dx < -65 {
+                                iOSHaptics.medium()
+                                audio.next()
+                            } else if dx > 65 {
+                                iOSHaptics.medium()
+                                audio.previous()
+                            }
                         }
-                    }
-            )
+                )
 
-            Spacer(minLength: 22)
+            Spacer(minLength: 10)
 
-            // Track Title, Artist & Like
-            HStack(alignment: .center, spacing: 14) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Button {
-                        nav.openTrackDetail(track)
-                    } label: {
-                        Text(track.title)
-                            .font(.title3.weight(.bold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                    }
-                    .buttonStyle(.plain)
-
-                    if let artist = track.user {
+            // Lower controls container (anchored cleanly near the bottom; padded horizontally while artwork stays full-bleed)
+            VStack(spacing: 0) {
+                // Track Title, Artist & Like
+                HStack(alignment: .center, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 3) {
                         Button {
-                            nav.openProfile(artist)
+                            nav.openTrackDetail(track)
                         } label: {
+                            Text(track.title)
+                                .font(.title3.weight(.bold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+
+                        if let artist = track.user {
+                            Button {
+                                nav.openProfile(artist)
+                            } label: {
+                                Text(track.artistName)
+                                    .font(.body)
+                                    .foregroundStyle(.white.opacity(0.72))
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
                             Text(track.artistName)
                                 .font(.body)
                                 .foregroundStyle(.white.opacity(0.72))
                                 .lineLimit(1)
                         }
-                        .buttonStyle(.plain)
-                    } else {
-                        Text(track.artistName)
-                            .font(.body)
-                            .foregroundStyle(.white.opacity(0.72))
-                            .lineLimit(1)
                     }
+
+                    Spacer(minLength: 8)
+
+                    Button {
+                        iOSHaptics.light()
+                        controller.toggleLike(track)
+                    } label: {
+                        Image(systemName: isLiked ? "heart.fill" : "heart")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(isLiked ? Color.accentColor : .white.opacity(0.9))
+                            .frame(width: 28, height: 28)
+                    }
+                    .iOSGlassCircleButton(prominent: false)
+                    .frame(minWidth: 44, minHeight: 44)
                 }
 
-                Spacer(minLength: 8)
+                // Isolated live timed comment + scrubber subview so playback ticks don't re-render the rest of Now Playing
+                iOSNowPlayingScrubberSection(
+                    audio: audio,
+                    track: track,
+                    comments: comments,
+                    timedComments: timedComments,
+                    expandWaveform: expandWaveform,
+                    onOpenComments: { nav.openTrackDetail(track) }
+                )
+                .padding(.top, 10)
 
-                Button {
-                    iOSHaptics.light()
-                    controller.toggleLike(track)
-                } label: {
-                    Image(systemName: isLiked ? "heart.fill" : "heart")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(isLiked ? Color.accentColor : .white.opacity(0.9))
-                        .frame(width: 28, height: 28)
+                // Transport Controls
+                HStack(spacing: 52) {
+                    Button {
+                        iOSHaptics.light()
+                        audio.previous()
+                    } label: {
+                        Image(systemName: "backward.fill")
+                            .font(.system(size: 32, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        iOSHaptics.medium()
+                        audio.togglePlayPause()
+                    } label: {
+                        Group {
+                            if audio.isBuffering {
+                                ProgressView()
+                                    .tint(.white)
+                                    .scaleEffect(1.3)
+                                    .frame(width: 52, height: 52)
+                            } else {
+                                Image(systemName: audio.isPlaying ? "pause.fill" : "play.fill")
+                                    .font(.system(size: 46, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 52, height: 52)
+                                    .contentTransition(.symbolEffect(.replace))
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        iOSHaptics.light()
+                        audio.next()
+                    } label: {
+                        Image(systemName: "forward.fill")
+                            .font(.system(size: 32, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .iOSGlassCircleButton(prominent: false)
-                .frame(minWidth: 44, minHeight: 44)
-            }
+                .padding(.top, 14)
 
-            // Isolated scrubber + live timed comment subview so playback ticks don't re-render the rest of Now Playing
-            iOSNowPlayingScrubberSection(
-                audio: audio,
-                track: track,
-                comments: comments,
-                timedComments: timedComments,
-                expandWaveform: expandWaveform,
-                onOpenComments: { nav.openTrackDetail(track) }
-            )
-            .padding(.top, 18)
+                // Bottom 3-icon Utility Bar (More · AirPlay · Queue)
+                HStack {
+                    Menu {
+                        Button {
+                            showAddToPlaylist = true
+                        } label: {
+                            Label("Add to Playlist…", systemImage: "text.badge.plus")
+                        }
 
-            // Transport Controls
-            HStack(spacing: 52) {
-                Button {
-                    iOSHaptics.light()
-                    audio.previous()
-                } label: {
-                    Image(systemName: "backward.fill")
-                        .font(.system(size: 32, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                .buttonStyle(.plain)
+                        Button {
+                            nav.openTrackDetail(track)
+                        } label: {
+                            Label("Track Details & Comments", systemImage: "bubble.left.and.text.bubble.right")
+                        }
 
-                Button {
-                    iOSHaptics.medium()
-                    audio.togglePlayPause()
-                } label: {
-                    Group {
-                        if audio.isBuffering {
-                            ProgressView()
-                                .tint(.white)
-                                .scaleEffect(1.3)
-                                .frame(width: 52, height: 52)
+                        if let artist = track.user {
+                            Button {
+                                nav.openProfile(artist)
+                            } label: {
+                                Label("Go to Artist", systemImage: "person.circle")
+                            }
+                        }
+
+                        if dlState.isDownloaded {
+                            Button(role: .destructive) {
+                                controller.downloads.removeDownloadedTrack(id: track.id)
+                            } label: {
+                                Label("Remove Download", systemImage: "trash")
+                            }
+                        } else if dlState.isActive {
+                            Button {
+                                controller.downloads.cancelDownload(trackID: track.id)
+                            } label: {
+                                Label("Cancel Download", systemImage: "xmark.circle")
+                            }
                         } else {
-                            Image(systemName: audio.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 46, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 52, height: 52)
-                                .contentTransition(.symbolEffect(.replace))
+                            Button {
+                                controller.downloads.download(track: track)
+                            } label: {
+                                Label("Download for Offline", systemImage: "arrow.down.circle")
+                            }
                         }
-                    }
-                }
-                .buttonStyle(.plain)
 
-                Button {
-                    iOSHaptics.light()
-                    audio.next()
-                } label: {
-                    Image(systemName: "forward.fill")
-                        .font(.system(size: 32, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.top, 20)
+                        Divider()
 
-            // Bottom 3-icon Utility Bar (More · AirPlay · Queue)
-            HStack {
-                Menu {
-                    Button {
-                        showAddToPlaylist = true
-                    } label: {
-                        Label("Add to Playlist…", systemImage: "text.badge.plus")
-                    }
-
-                    Button {
-                        nav.openTrackDetail(track)
-                    } label: {
-                        Label("Track Details & Comments", systemImage: "bubble.left.and.text.bubble.right")
-                    }
-
-                    if let artist = track.user {
                         Button {
-                            nav.openProfile(artist)
+                            audio.toggleShuffle()
                         } label: {
-                            Label("Go to Artist", systemImage: "person.circle")
+                            Label(audio.queue.shuffle ? "Shuffle: On" : "Shuffle: Off", systemImage: "shuffle")
                         }
-                    }
 
-                    if dlState.isDownloaded {
-                        Button(role: .destructive) {
-                            controller.downloads.removeDownloadedTrack(id: track.id)
-                        } label: {
-                            Label("Remove Download", systemImage: "trash")
-                        }
-                    } else if dlState.isActive {
                         Button {
-                            controller.downloads.cancelDownload(trackID: track.id)
+                            audio.cycleRepeat()
                         } label: {
-                            Label("Cancel Download", systemImage: "xmark.circle")
+                            Label(repeatLabel(audio.queue.repeatMode), systemImage: repeatIcon(audio.queue.repeatMode))
                         }
-                    } else {
-                        Button {
-                            controller.downloads.download(track: track)
-                        } label: {
-                            Label("Download for Offline", systemImage: "arrow.down.circle")
+
+                        if let url = track.permalinkURL {
+                            ShareLink(item: url) {
+                                Label("Share Track", systemImage: "square.and.arrow.up")
+                            }
                         }
-                    }
-
-                    Divider()
-
-                    Button {
-                        audio.toggleShuffle()
                     } label: {
-                        Label(audio.queue.shuffle ? "Shuffle: On" : "Shuffle: Off", systemImage: "shuffle")
-                    }
-
-                    Button {
-                        audio.cycleRepeat()
-                    } label: {
-                        Label(repeatLabel(audio.queue.repeatMode), systemImage: repeatIcon(audio.queue.repeatMode))
-                    }
-
-                    if let url = track.permalinkURL {
-                        ShareLink(item: url) {
-                            Label("Share Track", systemImage: "square.and.arrow.up")
-                        }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.8))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-
-                iOSAirPlayButton(tintColor: UIColor.white.withAlphaComponent(0.78), activeTintColor: .tintColor)
-                    .frame(maxWidth: .infinity, maxHeight: 44)
-
-                Button {
-                    showQueue = true
-                } label: {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: "list.bullet")
-                            .font(.system(size: 20, weight: .medium))
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 20, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.8))
-                        if audio.queue.shuffle || audio.queue.repeatMode != .none {
-                            Image(systemName: audio.queue.shuffle ? "shuffle" : repeatIcon(audio.queue.repeatMode))
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(.white)
-                                .padding(3)
-                                .background(.white.opacity(0.25), in: Circle())
-                                .offset(x: 10, y: -8)
-                        }
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 44)
+
+                    iOSAirPlayButton(tintColor: UIColor.white.withAlphaComponent(0.78), activeTintColor: .tintColor)
+                        .frame(maxWidth: .infinity, maxHeight: 44)
+
+                    Button {
+                        showQueue = true
+                    } label: {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: "list.bullet")
+                                .font(.system(size: 20, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.8))
+                            if audio.queue.shuffle || audio.queue.repeatMode != .none {
+                                Image(systemName: audio.queue.shuffle ? "shuffle" : repeatIcon(audio.queue.repeatMode))
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(3)
+                                    .background(.white.opacity(0.25), in: Circle())
+                                    .offset(x: 10, y: -8)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
-            }
-            .padding(.top, 22)
+                .padding(.top, 12)
 
-            if let error = audio.errorMessage {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .lineLimit(2)
-                    .padding(.top, 6)
+                if let error = audio.errorMessage {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .lineLimit(2)
+                        .padding(.top, 6)
+                }
             }
-
-            Spacer(minLength: 10)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 2)
         }
-        .padding(.horizontal, 24)
     }
 
     private func repeatIcon(_ mode: PlaybackRepeatMode) -> String {
@@ -353,46 +373,294 @@ struct iOSNowPlayingSheet: View {
     }
 }
 
-private struct iOSNowPlayingBackdrop: View, Equatable {
+/// Unified backdrop + progressively-feathered artwork layer.
+/// Both the overscanned folds backdrop and the artwork live inside ONE `ZStack` scaled by a
+/// single `.scaleEffect(zoom, anchor: anchor)`, guaranteeing pixel-locked 120fps pause/play zoom
+/// with zero desync, zero corner-topology snap, and zero hard edges.
+private struct iOSNowPlayingVisualLayer: View, Equatable {
     let artworkURL: URL?
+    let artworkSide: CGFloat
+    let coverFrame: CGRect
+    let artworkDragOffset: CGFloat
+    let isPlaying: Bool
+    let pausedZoom: CGFloat
+
+    /// Overscan factor so zooming the unified scene out to `pausedZoom` (including spring bounce)
+    /// keeps 100% of the screen covered on all 4 sides.
+    private static let overscan: CGFloat = 1.26
+
+    @State private var rendered: iOSFoldBackdropRenderer.Rendered?
+    @State private var renderedKey: String?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.artworkURL == rhs.artworkURL
+            && lhs.artworkSide == rhs.artworkSide
+            && lhs.coverFrame == rhs.coverFrame
+            && lhs.artworkDragOffset == rhs.artworkDragOffset
+            && lhs.isPlaying == rhs.isPlaying
+    }
+
+    private struct RenderTrigger: Equatable {
+        let url: URL?
+        let hasCoverFrame: Bool
+        let widthBucket: Int
+        let heightBucket: Int
+        let coverWidthBucket: Int
+        let yBucket: Int
+    }
 
     var body: some View {
         GeometryReader { geo in
+            let backdropFrame = geo.frame(in: .named("nowPlayingSheet"))
+            let zoom: CGFloat = isPlaying ? 1.0 : pausedZoom
+            let w = geo.size.width
+            let h = geo.size.height
+
+            let coverCenterX: CGFloat = coverFrame.width > 1
+                ? (coverFrame.midX - backdropFrame.minX)
+                : (w * 0.5)
+            let coverCenterY: CGFloat = coverFrame.height > 1
+                ? (coverFrame.midY - backdropFrame.minY)
+                : (40 + artworkSide * 0.5)
+            let coverDisplaySize: CGSize = coverFrame.width > 1
+                ? coverFrame.size
+                : CGSize(width: artworkSide, height: artworkSide)
+            let anchorX = w > 1 ? min(max(coverCenterX / w, 0.1), 0.9) : 0.5
+            let anchorY = h > 1 ? min(max(coverCenterY / h, 0.1), 0.9) : 0.30
+            let anchor = UnitPoint(x: anchorX, y: anchorY)
+
+            let overscanW = w * Self.overscan
+            let overscanH = h * Self.overscan
+            let ox = coverCenterX * (1 - Self.overscan)
+            let oy = coverCenterY * (1 - Self.overscan)
+            let canvasCenterX = ox + overscanW * 0.5
+            let canvasCenterY = oy + overscanH * 0.5
+
+            // Synchronous cache hit on frame 0 (uses exact-key cache or prewarmed URL fallback
+            // so opening Now Playing has zero placeholder blur lag).
+            let exactKey = Self.cacheKey(
+                url: artworkURL,
+                coverFrame: coverFrame,
+                backdropFrame: backdropFrame
+            )
+            let syncCached: iOSFoldBackdropRenderer.Rendered? = {
+                if let rendered { return rendered }
+                if let exactKey, let hit = iOSFoldBackdropRenderer.shared.cached(for: exactKey) {
+                    return hit
+                }
+                if let urlKey = artworkURL?.absoluteString {
+                    return iOSFoldBackdropRenderer.shared.cachedFallback(for: urlKey)
+                }
+                return nil
+            }()
+            let activeKey = renderedKey ?? exactKey ?? artworkURL?.absoluteString
+            let luma = syncCached?.meanLuma ?? 0.35
+
+            let trigger = RenderTrigger(
+                url: artworkURL,
+                hasCoverFrame: coverFrame.width > 1 && backdropFrame.width > 1,
+                widthBucket: Int((backdropFrame.width / 8).rounded()),
+                heightBucket: Int((backdropFrame.height / 8).rounded()),
+                coverWidthBucket: Int((coverFrame.width / 8).rounded()),
+                yBucket: Int((coverFrame.minY / 8).rounded())
+            )
+
             ZStack {
                 Color(white: 0.08)
 
-                if let url = artworkURL {
-                    LazyImage(url: url) { state in
-                        if let image = state.image {
-                            image
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: geo.size.width, height: geo.size.height)
-                                .clipped()
+                // ONE single zooming container holding both the overscanned folds backdrop and
+                // the sharp artwork with progressive-blur edge feathering.
+                ZStack {
+                    // Featherweight fallback only if no prewarmed/cached frame exists yet:
+                    // renders a tiny 48×96 blur (4.6K pixels instead of 4.4M) so 120fps slide-up never hitches.
+                    if syncCached == nil, let url = artworkURL {
+                        LazyImage(url: url) { state in
+                            if let image = state.image {
+                                image
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 48, height: 96)
+                                    .clipped()
+                                    .blur(radius: 8)
+                                    .saturation(1.25)
+                                    .drawingGroup(opaque: true)
+                                    .scaleEffect(x: overscanW / 48, y: overscanH / 96)
+                                    .opacity(0.75)
+                            }
                         }
+                        .position(x: canvasCenterX, y: canvasCenterY)
+                        .transition(.opacity)
                     }
-                    .blur(radius: 75)
-                    .saturation(1.35)
-                    .scaleEffect(1.25)
-                    .opacity(0.65)
-                    .animation(.easeInOut(duration: 0.6), value: artworkURL)
-                }
 
+                    if let display = syncCached, let key = activeKey {
+                        Image(uiImage: display.image)
+                            .resizable()
+                            .frame(width: overscanW, height: overscanH)
+                            .position(x: canvasCenterX, y: canvasCenterY)
+                            .id(key)
+                            .transition(.opacity)
+                    }
+
+                    if artworkURL != nil {
+                        artworkView(size: coverDisplaySize)
+                            .offset(x: artworkDragOffset * 0.45)
+                            .position(x: coverCenterX, y: coverCenterY)
+                    }
+                }
+                .frame(width: w, height: h)
+                .animation(.easeInOut(duration: 0.45), value: renderedKey)
+                .scaleEffect(zoom, anchor: anchor)
+                .animation(.spring(response: 0.48, dampingFraction: 0.88), value: isPlaying)
+
+                // Subtle top scrim for context label + light adaptive lower shade behind controls;
+                // completely clear (0 opacity) across the artwork + top/bottom progressive blur zone.
                 LinearGradient(
-                    colors: [
-                        Color.black.opacity(0.28),
-                        Color.black.opacity(0.45),
-                        Color.black.opacity(0.68),
+                    stops: [
+                        .init(color: .black.opacity(0.12 + 0.16 * luma), location: 0.00),
+                        .init(color: .black.opacity(0.0), location: 0.10),
+                        .init(color: .black.opacity(0.0), location: 0.54),
+                        .init(color: .black.opacity(0.08 + 0.16 * luma), location: 0.69),
+                        .init(color: .black.opacity(0.18 + 0.22 * luma), location: 0.86),
+                        .init(color: .black.opacity(0.24 + 0.22 * luma), location: 1.00),
                     ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
             }
-            .frame(width: geo.size.width, height: geo.size.height)
+            .frame(width: w, height: h)
             .clipped()
-            .drawingGroup()
+            .allowsHitTesting(false)
+            .task(id: trigger) {
+                await loadFoldFrame(for: artworkURL, backdropFrame: backdropFrame)
+            }
         }
         .ignoresSafeArea()
+    }
+
+    /// Sharp Retina artwork whose top & bottom edges progressively dissolve into the exact-aligned
+    /// blurred cover rendered underneath, plus a gentle side feather for the zoomed-out pause state.
+    private func artworkView(size: CGSize) -> some View {
+        LazyImage(url: artworkURL) { state in
+            if let image = state.image {
+                image.resizable().scaledToFill()
+            } else {
+                ZStack {
+                    Color.white.opacity(0.08)
+                    Image(systemName: "music.note")
+                        .font(.system(size: 52))
+                        .foregroundStyle(.white.opacity(0.5))
+                }
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+        .mask {
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.00),
+                    .init(color: .white.opacity(0.42), location: 0.045),
+                    .init(color: .white, location: 0.125),
+                    .init(color: .white, location: 0.86),
+                    .init(color: .white.opacity(0.42), location: 0.945),
+                    .init(color: .clear, location: 1.00),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .mask {
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.00),
+                    .init(color: .white.opacity(0.6), location: 0.02),
+                    .init(color: .white, location: 0.055),
+                    .init(color: .white, location: 0.945),
+                    .init(color: .white.opacity(0.6), location: 0.98),
+                    .init(color: .clear, location: 1.00),
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+        }
+    }
+
+    private static func cacheKey(url: URL?, coverFrame: CGRect, backdropFrame: CGRect) -> String? {
+        guard let url, backdropFrame.width > 1, backdropFrame.height > 1,
+              coverFrame.width > 1, coverFrame.height > 1 else {
+            return nil
+        }
+        let overscanW = backdropFrame.width * Self.overscan
+        let overscanH = backdropFrame.height * Self.overscan
+        let coverLocalMinY = coverFrame.minY - backdropFrame.minY
+        let coverCenterY = coverFrame.midY - backdropFrame.minY
+        let oy = coverCenterY * (1 - Self.overscan)
+        let normMinY = (coverLocalMinY - oy) / overscanH
+        let normWidth = coverFrame.width / overscanW
+        let aspect = overscanH / overscanW
+        return "\(url.absoluteString)#os2_\(Int((normMinY * 100).rounded()))x\(Int((normWidth * 100).rounded()))x\(Int((aspect * 100).rounded()))"
+    }
+
+    @MainActor
+    private func loadFoldFrame(for url: URL?, backdropFrame: CGRect) async {
+        guard let url else {
+            rendered = nil
+            renderedKey = nil
+            return
+        }
+        guard backdropFrame.width > 1, backdropFrame.height > 1 else { return }
+        guard coverFrame.width > 1, coverFrame.height > 1 else { return }
+
+        let w = backdropFrame.width
+        let h = backdropFrame.height
+        let overscanW = w * Self.overscan
+        let overscanH = h * Self.overscan
+        let coverLocalMinX = coverFrame.minX - backdropFrame.minX
+        let coverLocalMinY = coverFrame.minY - backdropFrame.minY
+        let coverCenterX = coverFrame.midX - backdropFrame.minX
+        let coverCenterY = coverFrame.midY - backdropFrame.minY
+        let ox = coverCenterX * (1 - Self.overscan)
+        let oy = coverCenterY * (1 - Self.overscan)
+
+        let aspect = overscanH / overscanW
+        let normalizedCover = CGRect(
+            x: (coverLocalMinX - ox) / overscanW,
+            y: (coverLocalMinY - oy) / overscanH,
+            width: coverFrame.width / overscanW,
+            height: coverFrame.height / overscanH
+        )
+        let normalizedRadius = 12.0 / overscanW
+        let urlKey = url.absoluteString
+        let cacheKey = Self.cacheKey(url: url, coverFrame: coverFrame, backdropFrame: backdropFrame)
+            ?? "\(urlKey)#os2"
+
+        if let hit = iOSFoldBackdropRenderer.shared.cached(for: cacheKey) {
+            rendered = hit
+            renderedKey = cacheKey
+            return
+        }
+
+        let sourceImage: UIImage?
+        if let cached = ImagePipeline.shared.cache.cachedImage(for: ImageRequest(url: url))?.image {
+            sourceImage = cached
+        } else {
+            sourceImage = try? await ImagePipeline.shared.image(for: url)
+        }
+        guard !Task.isCancelled, let sourceImage else { return }
+
+        let result = await Task.detached(priority: .userInitiated) {
+            iOSFoldBackdropRenderer.shared.render(
+                from: sourceImage,
+                cacheKey: cacheKey,
+                urlKey: urlKey,
+                aspectRatio: aspect,
+                normalizedCoverRect: normalizedCover,
+                normalizedCoverRadius: normalizedRadius
+            )
+        }.value
+
+        guard !Task.isCancelled, let result else { return }
+        rendered = result
+        renderedKey = cacheKey
     }
 }
 
@@ -429,12 +697,51 @@ private struct iOSNowPlayingScrubberSection: View {
         let activeCommentFraction: Double? = currentComment?.timestampSeconds.map { min(max($0 / duration, 0), 1) }
 
         VStack(spacing: 0) {
+            if !expandWaveform {
+                ZStack {
+                    if let comment = currentComment {
+                        Button(action: onOpenComments) {
+                            HStack(spacing: 10) {
+                                iOSAvatarThumb(url: comment.user?.avatarURL(size: .small), size: 24)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    HStack(spacing: 5) {
+                                        Text(comment.user?.displayName ?? "Listener")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.white.opacity(0.65))
+                                            .lineLimit(1)
+                                        if let ts = comment.timestampSeconds {
+                                            Text(formatDuration(ts))
+                                                .font(.caption2.monospacedDigit())
+                                                .foregroundStyle(.white.opacity(0.4))
+                                        }
+                                    }
+                                    Text(comment.body)
+                                        .font(.caption)
+                                        .foregroundStyle(.white.opacity(0.9))
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                }
+                                Spacer(minLength: 4)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .id(comment.id)
+                        .transition(.opacity)
+                    }
+                }
+                .frame(height: 46, alignment: .center)
+                .clipped()
+                .padding(.bottom, 6)
+                .animation(.easeInOut(duration: 0.25), value: currentComment?.id)
+            }
+
             VStack(spacing: 6) {
                 WaveformView(
                     url: track.waveformURL,
                     progress: progress,
                     isActive: true,
-                    height: expandWaveform ? 92 : 46,
+                    height: expandWaveform ? 98 : 46,
                     playedColor: .white,
                     unplayedColor: .white.opacity(0.24),
                     commentFractions: commentFractions,
@@ -472,44 +779,6 @@ private struct iOSNowPlayingScrubberSection: View {
                 }
                 .font(.caption.monospacedDigit().weight(.medium))
                 .foregroundStyle(.white.opacity(0.55))
-            }
-
-            if !expandWaveform {
-                ZStack {
-                    if let comment = currentComment {
-                        Button(action: onOpenComments) {
-                            HStack(spacing: 10) {
-                                iOSAvatarThumb(url: comment.user?.avatarURL(size: .small), size: 24)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    HStack(spacing: 5) {
-                                        Text(comment.user?.displayName ?? "Listener")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(.white.opacity(0.65))
-                                            .lineLimit(1)
-                                        if let ts = comment.timestampSeconds {
-                                            Text(formatDuration(ts))
-                                                .font(.caption2.monospacedDigit())
-                                                .foregroundStyle(.white.opacity(0.4))
-                                        }
-                                    }
-                                    Text(comment.body)
-                                        .font(.caption)
-                                        .foregroundStyle(.white.opacity(0.9))
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.leading)
-                                }
-                                Spacer(minLength: 4)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .id(comment.id)
-                        .transition(.opacity)
-                    }
-                }
-                .frame(height: 46, alignment: .center)
-                .clipped()
-                .animation(.easeInOut(duration: 0.25), value: currentComment?.id)
             }
         }
     }

@@ -18,6 +18,11 @@ struct iOSRootView: View {
                 }
             case .signedIn:
                 signedInTabs
+                    .task(id: controller.audio.currentTrack?.id) {
+                        iOSFoldBackdropRenderer.prewarm(
+                            artworkURL: controller.audio.currentTrack?.resolvedArtworkURL(size: .large)
+                        )
+                    }
             }
         }
         .overlay(alignment: .top) {

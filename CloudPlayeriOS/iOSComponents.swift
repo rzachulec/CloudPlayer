@@ -258,9 +258,39 @@ func formatBytes(_ bytes: Int64) -> String {
     ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
 }
 
-struct iOSAirPlayButton: UIViewRepresentable {
+/// Defers the very first `AVRoutePickerView` instantiation until after the sheet slide-up
+/// finishes so AVKit's first-time MediaRemote XPC init never stalls the Now Playing transition.
+struct iOSAirPlayButton: View {
     var tintColor: UIColor = .secondaryLabel
     var activeTintColor: UIColor = .tintColor
+
+    @State private var isPickerMounted = Self.hasWarmedPicker
+    @MainActor private static var hasWarmedPicker = false
+
+    var body: some View {
+        Group {
+            if isPickerMounted {
+                iOSRoutePickerRepresentable(tintColor: tintColor, activeTintColor: activeTintColor)
+            } else {
+                Image(systemName: "airplayaudio")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(Color(uiColor: tintColor))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task {
+            guard !isPickerMounted else { return }
+            try? await Task.sleep(for: .milliseconds(360))
+            guard !Task.isCancelled else { return }
+            Self.hasWarmedPicker = true
+            isPickerMounted = true
+        }
+    }
+}
+
+private struct iOSRoutePickerRepresentable: UIViewRepresentable {
+    var tintColor: UIColor
+    var activeTintColor: UIColor
 
     func makeUIView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
