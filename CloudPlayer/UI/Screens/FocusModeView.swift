@@ -463,6 +463,10 @@ private struct FocusBackdrop: View, Equatable {
     }
 
     var body: some View {
+        let shaderTracker = ShaderLifecycleTracker.shared
+        let effectivePaused = reduceMotion || !shaderTracker.isForeground
+        let recoveryGen = shaderTracker.recoveryGeneration
+
         ZStack {
             colorScheme == .dark ? Color.black : Color.white
             if let url {
@@ -477,7 +481,8 @@ private struct FocusBackdrop: View, Equatable {
                                 image: image,
                                 source: state.imageContainer?.image,
                                 url: url,
-                                paused: reduceMotion,
+                                paused: effectivePaused,
+                                recoveryGeneration: recoveryGen,
                                 coverURL: coverURL,
                                 coverSource: coverState.imageContainer?.image,
                                 coverFrame: coverFrame,
@@ -507,6 +512,7 @@ private struct FocusBackdrop: View, Equatable {
             )
         }
         .drawingGroup(opaque: true)
+        .id(recoveryGen)
         .ignoresSafeArea()
     }
 }
@@ -929,6 +935,13 @@ final class FocusBackdropCache {
             guard !Task.isCancelled else { return }
             await AudioPriorityGate.shared.waitUntilAudioReady()
             guard !Task.isCancelled, let self else { return }
+            guard ShaderLifecycleTracker.isGPUAllowed else {
+                self.hasWarmedUp = false
+                ShaderLifecycleTracker.shared.addForegroundHandler { [weak self] in
+                    self?.warmUp(initialTrack: initialTrack)
+                }
+                return
+            }
 
             Self.warmUpMetalShaderPSO()
 
@@ -1038,6 +1051,7 @@ private struct FoldField: View {
     let source: NSImage?
     let url: URL
     let paused: Bool
+    let recoveryGeneration: Int
     /// Cover artwork URL for cache keying, and its bitmap (nil until loaded). The embedded copy
     /// fades in over 0.4 s once settled, matching the cover view's fade-out above it.
     let coverURL: URL?
@@ -1074,6 +1088,7 @@ private struct FoldField: View {
         source: NSImage?,
         url: URL,
         paused: Bool,
+        recoveryGeneration: Int,
         coverURL: URL?,
         coverSource: NSImage?,
         coverFrame: CGRect,
@@ -1087,6 +1102,7 @@ private struct FoldField: View {
         self.source = source
         self.url = url
         self.paused = paused
+        self.recoveryGeneration = recoveryGeneration
         self.coverURL = coverURL
         self.coverSource = coverSource
         self.coverFrame = coverFrame
@@ -1149,11 +1165,11 @@ private struct FoldField: View {
                     } ?? 0
                     let hover = paused ? coverHover.to : coverHover.value(at: context.date)
                     // 0.5 is neutral: Reduce Motion, no waveform, or a different track playing.
-                    // Read at the playback position (updated 30×/s), so pausing holds it steady.
+                    // Read live from AVPlayer (without observing `audio.position`), so pausing holds it steady.
                     let level: Double = {
                         guard !paused, let pulse, let pulseTrack,
                               audio.currentTrack?.id == pulseTrack.id else { return 0.5 }
-                        return pulse.level(at: audio.position)
+                        return pulse.level(at: audio.livePosition)
                     }()
                     let beat = beatClock.advance(to: context.date, level: level, from: phase)
                     Rectangle()
@@ -1183,10 +1199,11 @@ private struct FoldField: View {
                 }
             }
         }
-        .task(id: url) {
+        .task(id: "\(url.absoluteString)#\(recoveryGeneration)") {
             if let cached = FocusBackdropCache.shared.cachedShape(for: url) {
                 decisiveness = cached.decisiveness
                 shape = Image(decorative: cached.image, scale: 1)
+                ShaderLifecycleTracker.shared.markReady()
                 return
             }
             // If the bitmap can't be read, fall back to the colour image so the backdrop still shows.
@@ -1194,10 +1211,12 @@ private struct FoldField: View {
                   let made = await FocusBackdropCache.shared.shape(for: url, source: source)
             else {
                 shape = image
+                ShaderLifecycleTracker.shared.markFailed(reason: "mac-fold-shape-fallback")
                 return
             }
             decisiveness = made.decisiveness
             shape = Image(decorative: made.image, scale: 1)
+            ShaderLifecycleTracker.shared.markReady()
         }
         .task(id: pulseTrack?.id) {
             pulse = nil
@@ -1205,7 +1224,7 @@ private struct FoldField: View {
                   let waveform = await WaveformCache.shared.waveform(for: url) else { return }
             pulse = FocusPulse(waveform: waveform, duration: Double(pulseTrack.fullDuration ?? pulseTrack.duration) / 1000)
         }
-        .task(id: "\(coverURL?.absoluteString ?? "")#\(coverSource.map { ObjectIdentifier($0).hashValue } ?? 0)") {
+        .task(id: "\(coverURL?.absoluteString ?? "")#\(coverSource.map { ObjectIdentifier($0).hashValue } ?? 0)#\(recoveryGeneration)") {
             if let coverURL, coverAtlasURL == coverURL, coverAtlas != nil {
                 return
             }
@@ -1231,6 +1250,14 @@ private struct FoldField: View {
             coverAtlasWidth = Float(made.width)
             coverAtlas = Image(decorative: made, scale: 1)
             coverAtlasAt = Date()
+        }
+        .onChange(of: paused) { _, isPaused in
+            if !isPaused {
+                ShaderLifecycleTracker.shared.requestRecoveryIfNeeded(
+                    hasValidOutput: shape != nil,
+                    reason: "mac-fold-unpaused"
+                )
+            }
         }
         .preference(key: EmbeddedCoverReadyKey.self, value: coverAtlas != nil)
     }

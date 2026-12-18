@@ -7,6 +7,19 @@ extension Notification.Name {
     static let cpToggleSidebar = Notification.Name("cpToggleSidebar")
 }
 
+private struct IsLivePlaybackVisibleKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    /// False when the hosting window is hidden, minimized, occluded, or covered by Focus Mode,
+    /// so playback-driven views (scrubbers, waveforms, timed comments) drop `audio.position` updates.
+    var isLivePlaybackVisible: Bool {
+        get { self[IsLivePlaybackVisibleKey.self] }
+        set { self[IsLivePlaybackVisibleKey.self] = newValue }
+    }
+}
+
 // MARK: - Artwork Banners
 
 extension Color {
