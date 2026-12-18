@@ -905,11 +905,11 @@ private struct FoldField: View {
                     } ?? 0
                     let hover = paused ? coverHover.to : coverHover.value(at: context.date)
                     // 0.5 is neutral: Reduce Motion, no waveform, or a different track playing.
-                    // Read at the playback position (updated 30×/s), so pausing holds it steady.
+                    // Read live from AVPlayer (without observing `audio.position`), so pausing holds it steady.
                     let level: Double = {
                         guard !paused, let pulse, let pulseTrack,
                               audio.currentTrack?.id == pulseTrack.id else { return 0.5 }
-                        return pulse.level(at: audio.position)
+                        return pulse.level(at: audio.livePosition)
                     }()
                     let beat = beatClock.advance(to: context.date, level: level, from: phase)
                     Rectangle()

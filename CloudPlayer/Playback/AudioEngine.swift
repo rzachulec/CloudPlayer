@@ -30,7 +30,9 @@ final class AudioEngine {
     var onStateChanged: (() -> Void)?
     private(set) var isBuffering = false
     private(set) var isPrioritizingAudio = false
-    private(set) var position: Double = 0
+    private(set) var position: Double = 0 {
+        didSet { latestPosition = position }
+    }
     private(set) var duration: Double = 0
     private(set) var errorMessage: String?
     var queueVisible = false
@@ -73,6 +75,11 @@ final class AudioEngine {
     private var detailsTask: Task<Void, Never>?
     /// How many of the context's next tracks to keep loaded.
     static let detailsWindow = 50
+    /// How often the observable `position` ticks during playback (5 Hz, matching iOS).
+    static let positionUpdateInterval: TimeInterval = 0.2
+    /// How often the periodic observer re-checks buffer health and next-track preloading.
+    /// KVO observers already fire immediately on buffer empty/full/keep-up transitions.
+    static let bufferHealthCheckInterval: TimeInterval = 1.0
     /// Target forward audio buffer so slow/flaky connections absorb throughput dips without stalling.
     static let preferredForwardBufferDuration: TimeInterval = 45
     /// Minimum buffered audio ahead of the playhead before non-audio traffic competes for bandwidth.
@@ -87,10 +94,22 @@ final class AudioEngine {
     static let preloadedItemMaxAge: TimeInterval = 180
     private var preloadedTrackID: Int?
     private var preloadedItem: (trackID: Int, item: AVPlayerItem, loadedAt: Date)?
+    @ObservationIgnored private var latestPosition: Double = 0
+    @ObservationIgnored private var lastBufferHealthCheck: ContinuousClock.Instant?
     private var isResolvingStream = false
     private var isScrubbing = false
     /// A seek requested while a new track's stream is still resolving; applied once its item loads.
     private var pendingStartPosition: Double?
+
+    /// Live playhead in seconds read directly from `AVPlayer` without registering an `@Observable`
+    /// dependency on `position`. Used by Focus Mode's 30 fps `TimelineView` and scrub fade-outs.
+    var livePosition: Double {
+        guard !isScrubbing, let item = player.currentItem, item.status == .readyToPlay else {
+            return latestPosition
+        }
+        let secs = player.currentTime().seconds
+        return (secs.isFinite && secs >= 0) ? secs : latestPosition
+    }
 
     init(api: SoundCloudAPI, audioPriorityGate: AudioPriorityGate = .shared) {
         self.api = api
@@ -197,11 +216,7 @@ final class AudioEngine {
 #endif
 
     private func attachPlayerObservers() {
-#if os(iOS)
-        let interval = CMTime(seconds: 0.2, preferredTimescale: 600)
-#else
-        let interval = CMTime(seconds: 1.0 / 30.0, preferredTimescale: 600)
-#endif
+        let interval = CMTime(seconds: Self.positionUpdateInterval, preferredTimescale: 600)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
                 guard let self, !self.isScrubbing else { return }
@@ -214,8 +229,15 @@ final class AudioEngine {
                    abs(self.duration - itemDur) >= 0.05 {
                     self.duration = itemDur
                 }
-                self.updateAudioPriority()
-                self.maybePreloadNext()
+                let now = ContinuousClock.now
+                let shouldCheckHealth = self.lastBufferHealthCheck.map {
+                    $0.duration(to: now) >= .seconds(Self.bufferHealthCheckInterval)
+                } ?? true
+                if shouldCheckHealth {
+                    self.lastBufferHealthCheck = now
+                    self.updateAudioPriority()
+                    self.maybePreloadNext()
+                }
             }
         }
 
@@ -654,6 +676,7 @@ final class AudioEngine {
         player.pause()
         errorMessage = nil
         preloadedTrackID = nil
+        lastBufferHealthCheck = nil
 
         // Capture any fresh pre-buffered standby item for this track BEFORE `updateAudioPriority()`
         // clears standby prefetching.

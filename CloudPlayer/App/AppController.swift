@@ -58,6 +58,11 @@ final class AppController {
     var focusTrack: SCTrack?
     var isFocusVisible = false
     var focusZoomAnimation = false
+    /// Whether the main window is currently on screen and unoccluded; playback-driven views
+    /// inside it drop their `audio.position` observation while hidden (e.g. in Mini Player).
+    var isMainWindowVisible = true
+    /// Whether the floating mini player panel is on screen and unoccluded.
+    var isMiniPanelVisible = true
     var onFocusOverlayChanged: ((Bool) -> Void)?
     private var focusExitTask: Task<Void, Never>?
 
@@ -72,10 +77,17 @@ final class AppController {
         onFocusOverlayChanged?(true)
     }
 
-    func exitFocusMode() {
+    func exitFocusMode(immediate: Bool = false) {
         guard isFocusVisible else { return }
         isFocusVisible = false
         focusExitTask?.cancel()
+        focusExitTask = nil
+        if immediate {
+            focusTrack = nil
+            focusZoomAnimation = false
+            onFocusOverlayChanged?(false)
+            return
+        }
         focusExitTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(260))
             guard !Task.isCancelled, let self, !self.isFocusVisible else { return }
