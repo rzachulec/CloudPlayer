@@ -1,5 +1,6 @@
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import Metal
 import simd
 import Vision
 
@@ -98,9 +99,13 @@ enum CoverFringe {
 
     /// Nil if anything fails; the caller then uses the cover as is.
     static func prepare(_ cg: CGImage, size n: Int) -> Prepared? {
-        // One handler for every Vision pass, so the image is decoded and scaled once.
+        // One handler for every Vision pass, so the image is decoded and scaled once, and text box
+        // detection + foreground segmentation run in a single batched `perform` call.
         let handler = VNImageRequestHandler(cgImage: cg)
-        let words = textBoxes(cg, handler: handler)
+        let textRequest = VNDetectTextRectanglesRequest()
+        let foregroundRequest = VNGenerateForegroundInstanceMaskRequest()
+        try? handler.perform([textRequest, foregroundRequest])
+        let words = (textRequest.results ?? []).map(\.boundingBox)
         let k = Float(intrusion(of: cg, text: words))
         let side = CGFloat(n)
         let rect = CGRect(x: 0, y: 0, width: side, height: side)
@@ -109,7 +114,7 @@ enum CoverFringe {
         // the background-only blurs, which divide by coverage).
         let sharp = CIImage(cgImage: cg).clampedToExtent().transformed(by: toN).cropped(to: rect)
 
-        let found = subjectMask(cg, handler: handler)
+        let found = subjectMask(cg, handler: handler, precomputedForeground: foregroundRequest)
         let subject = gray((found?.mask ?? centreDisc(cg)).clampedToExtent().transformed(by: toN)).cropped(to: rect)
         // The subject itself, a touch grown so its antialiased rim counts too; 1 − core weights
         // the background-only blurs.
@@ -275,8 +280,53 @@ enum CoverFringe {
         ]).cropped(to: rect)
     }
 
-    private static let context = CIContext(options: [.workingFormat: CIFormat.RGBAf])
+    /// Shared Metal-backed `CIContext` reused across `FoldShape`, `CoverFringe`, and `CoverAtlas`
+    /// so Core Image compiles and caches Metal filter kernels once instead of per call site.
+    static let sharedCIContext: CIContext = {
+        let options: [CIContextOption: Any] = [
+            .workingFormat: CIFormat.RGBAf,
+            .cacheIntermediates: false,
+        ]
+        if let device = MTLCreateSystemDefaultDevice() {
+            return CIContext(mtlDevice: device, options: options)
+        }
+        return CIContext(options: options)
+    }()
+
+    private static var context: CIContext { sharedCIContext }
     static let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+
+    /// Runs a tiny off-main-thread pass through Core Image and Vision so their Metal kernels and
+    /// CoreML/ANE models are loaded and compiled before Focus Mode is opened for the first time.
+    static func warmUpPipelines() {
+        let side = 64
+        guard let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                  space: srgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return }
+        ctx.setFillColor(red: 0.25, green: 0.45, blue: 0.75, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        ctx.setFillColor(red: 0.9, green: 0.85, blue: 0.7, alpha: 1)
+        ctx.fillEllipse(in: CGRect(x: 16, y: 16, width: 32, height: 32))
+        guard let cg = ctx.makeImage() else { return }
+
+        // Compile Core Image GaussianBlur + RGBAh output on the shared CIContext.
+        let rect = CGRect(x: 0, y: 0, width: side, height: side)
+        let blurred = CIImage(cgImage: cg)
+            .clampedToExtent()
+            .applyingGaussianBlur(sigma: 4)
+            .cropped(to: rect)
+        if let ext = CGColorSpace(name: CGColorSpace.extendedSRGB) {
+            _ = sharedCIContext.createCGImage(blurred, from: rect, format: .RGBAh, colorSpace: ext)
+        }
+
+        // Load and warm Vision's text box detector and foreground mask models together.
+        let handler = VNImageRequestHandler(cgImage: cg)
+        let textRequest = VNDetectTextRectanglesRequest()
+        let foregroundRequest = VNGenerateForegroundInstanceMaskRequest()
+        try? handler.perform([textRequest, foregroundRequest])
+    }
 
     // MARK: Border junk
 
@@ -429,12 +479,12 @@ enum CoverFringe {
 
     // MARK: Text
 
-    /// Where Vision reads text, as normalised boxes (origin bottom left, like Core Image).
-    /// Accurate recognition: the fast one missed stylised lettering such as logos.
+    /// Where Vision detects text, as normalised boxes (origin bottom left, like Core Image).
+    /// Uses `VNDetectTextRectanglesRequest` instead of full OCR (`VNRecognizeTextRequest`), since
+    /// only bounding boxes are needed and `.accurate` OCR can spend >30 s JIT-compiling E5
+    /// character/orientation models on cold launch.
     static func textBoxes(_ cg: CGImage, handler: VNImageRequestHandler? = nil) -> [CGRect] {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
+        let request = VNDetectTextRectanglesRequest()
         try? (handler ?? VNImageRequestHandler(cgImage: cg)).perform([request])
         return (request.results ?? []).map(\.boundingBox)
     }
@@ -577,11 +627,23 @@ enum CoverFringe {
 
     /// The subject mask at the source image's size (foreground, else saliency), or nil.
     /// `isObject`: it's Vision's foreground mask, i.e. actual things, not a guess at attention.
-    private static func subjectMask(_ cg: CGImage, handler: VNImageRequestHandler) -> (mask: CIImage, isObject: Bool)? {
+    private static func subjectMask(
+        _ cg: CGImage,
+        handler: VNImageRequestHandler,
+        precomputedForeground: VNGenerateForegroundInstanceMaskRequest? = nil
+    ) -> (mask: CIImage, isObject: Bool)? {
         let full = CGRect(x: 0, y: 0, width: cg.width, height: cg.height)
 
-        let foreground = VNGenerateForegroundInstanceMaskRequest()
-        if (try? handler.perform([foreground])) != nil,
+        let foreground: VNGenerateForegroundInstanceMaskRequest
+        let foregroundPerformed: Bool
+        if let precomputedForeground {
+            foreground = precomputedForeground
+            foregroundPerformed = true
+        } else {
+            foreground = VNGenerateForegroundInstanceMaskRequest()
+            foregroundPerformed = (try? handler.perform([foreground])) != nil
+        }
+        if foregroundPerformed,
            let obs = foreground.results?.first,
            let buffer = try? obs.generateScaledMaskForImage(forInstances: obs.allInstances, from: handler) {
             let mask = gray(CIImage(cvPixelBuffer: buffer)).cropped(to: full)
@@ -593,8 +655,9 @@ enum CoverFringe {
         let saliency = VNGenerateAttentionBasedSaliencyImageRequest()
         if (try? handler.perform([saliency])) != nil,
            let buffer = saliency.results?.first?.pixelBuffer {
-            let heat = gray(CIImage(cvPixelBuffer: buffer))
-            let e = heat.extent
+            let rawHeat = CIImage(cvPixelBuffer: buffer)
+            let e = rawHeat.extent
+            let heat = gray(rawHeat).cropped(to: e)
             guard let peak = areaValue(heat, "CIAreaMaximum"), peak > 0.05 else { return nil }
             return (remap(heat, scale: CGFloat(1 / peak), bias: 0)
                 .transformed(by: CGAffineTransform(scaleX: full.width / e.width, y: full.height / e.height))

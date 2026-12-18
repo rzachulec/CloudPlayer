@@ -227,6 +227,7 @@ final class AppController {
         }
         installLifecycleObservers()
         updater.start()
+        FocusBackdropCache.shared.warmUp(initialTrack: audio.currentTrack)
     }
 
     // MARK: - Background token renewal
@@ -417,6 +418,7 @@ final class AppController {
         await cache.clearAll()
         trackCommentsCache.removeAll()
         ImagePipeline.shared.cache.removeAll()
+        FocusBackdropCache.shared.removeAll()
         URLCache.shared.removeAllCachedResponses()
         showToast("Cleared cached data")
     }
