@@ -87,24 +87,8 @@ struct NativeTrackRow: View {
                 }
 
                 if mode == .waveform {
-                    let progress = isCurrent && app.audio.duration > 0 ? app.audio.position / app.audio.duration : 0
-                    WaveformView(
-                        url: track.waveformURL,
-                        progress: progress,
-                        isActive: isCurrent,
-                        height: 32
-                    ) { fraction in
-                        if isCurrent {
-                            app.audio.seek(fraction: fraction)
-                        } else {
-                            onPlay()
-                            // Start the new track from where the waveform was clicked.
-                            if app.audio.currentTrack?.id == track.id {
-                                app.audio.seek(fraction: fraction)
-                            }
-                        }
-                    }
-                    .padding(.top, 2)
+                    TrackRowWaveform(track: track, app: app, onPlay: onPlay)
+                        .padding(.top, 2)
                 }
             }
             if mode != .waveform {
@@ -168,6 +152,38 @@ struct NativeTrackRow: View {
             .opacity(isLiked || isHovered ? 1 : 0.45)
         }
         .fixedSize()
+    }
+}
+
+/// Isolated so `NativeTrackRow` doesn't re-evaluate on playback ticks, and hidden windows drop
+/// the `audio.position` observation altogether.
+private struct TrackRowWaveform: View {
+    let track: SCTrack
+    let app: AppController
+    let onPlay: () -> Void
+    @Environment(\.isLivePlaybackVisible) private var isLiveVisible
+
+    private var isCurrent: Bool { app.audio.currentTrack?.id == track.id }
+
+    var body: some View {
+        let currentPos = isCurrent ? (isLiveVisible ? app.audio.position : app.audio.livePosition) : 0
+        let progress = isCurrent && app.audio.duration > 0 ? currentPos / app.audio.duration : 0
+        WaveformView(
+            url: track.waveformURL,
+            progress: progress,
+            isActive: isCurrent,
+            height: 32
+        ) { fraction in
+            if isCurrent {
+                app.audio.seek(fraction: fraction)
+            } else {
+                onPlay()
+                // Start the new track from where the waveform was clicked.
+                if app.audio.currentTrack?.id == track.id {
+                    app.audio.seek(fraction: fraction)
+                }
+            }
+        }
     }
 }
 

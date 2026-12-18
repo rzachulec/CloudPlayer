@@ -96,7 +96,6 @@ struct TrackDetailView: View {
     // MARK: - Blurred Hero + Waveform Comments
 
     private func heroCard(containerWidth: CGFloat) -> some View {
-        let progress = isCurrent && app.audio.duration > 0 ? app.audio.position / app.audio.duration : 0
         let duration = isCurrent && app.audio.duration > 0 ? app.audio.duration : track.durationSeconds
         let isCompact = containerWidth < 640
         let artSize = min(max(containerWidth * 0.22, 132), 220)
@@ -213,39 +212,16 @@ struct TrackDetailView: View {
                 Spacer(minLength: 0)
             }
 
-            // Interactive waveform + timed avatar comment pins
-            VStack(alignment: .leading, spacing: 0) {
-                WaveformView(
-                    url: track.waveformURL,
-                    progress: progress,
-                    isActive: isCurrent,
-                    height: isCompact ? 56 : 72
-                ) { fraction in
-                    if isCurrent {
-                        app.audio.seek(fraction: fraction)
-                    } else {
-                        // Play from where the waveform was clicked.
-                        app.audio.play(track: track, inContext: [track] + related, contextTitle: track.title)
-                        app.audio.seek(fraction: fraction)
-                    }
-                }
-
-                WaveformCommentsStrip(
-                    comments: comments,
-                    duration: track.durationSeconds > 0 ? track.durationSeconds : duration,
-                    currentTime: isCurrent ? app.audio.position : nil,
-                    isPlaying: isPlayingThis,
-                    onSelectTimestamp: { secs in
-                        if !isCurrent {
-                            app.audio.play(track: track, inContext: [track] + related, contextTitle: track.title)
-                        }
-                        app.audio.seek(seconds: secs)
-                    },
-                    onSelectUser: { user in
-                        app.router.navigate(to: .user(user))
-                    }
-                )
-            }
+            // Interactive waveform + timed avatar comment pins (isolated so playback ticks
+            // don't re-evaluate the hero blur, buttons, or below-the-fold lists).
+            TrackDetailWaveformSection(
+                track: track,
+                app: app,
+                comments: comments,
+                related: related,
+                fallbackDuration: duration,
+                isCompact: isCompact
+            )
         }
         .padding(isCompact ? 18 : 24)
         .transaction(value: track.id) { $0.animation = nil }
@@ -444,7 +420,104 @@ struct TrackDetailView: View {
     }
 }
 
+// MARK: - Isolated Waveform + Timed Comments Section
+
+/// The only subview in `TrackDetailView` that observes `app.audio.position`, and only while the
+/// hosting window is visible and this track is currently playing.
+private struct TrackDetailWaveformSection: View {
+    let track: SCTrack
+    let app: AppController
+    let comments: [SCComment]
+    let related: [SCTrack]
+    let fallbackDuration: Double
+    let isCompact: Bool
+
+    @Environment(\.isLivePlaybackVisible) private var isLiveVisible
+
+    private var isCurrent: Bool { app.audio.currentTrack?.id == track.id }
+    private var isPlayingThis: Bool { isCurrent && app.audio.isPlaying }
+
+    var body: some View {
+        let currentPos = isCurrent ? (isLiveVisible ? app.audio.position : app.audio.livePosition) : 0
+        let progress = isCurrent && app.audio.duration > 0 ? currentPos / app.audio.duration : 0
+
+        VStack(alignment: .leading, spacing: 0) {
+            WaveformView(
+                url: track.waveformURL,
+                progress: progress,
+                isActive: isCurrent,
+                height: isCompact ? 56 : 72
+            ) { fraction in
+                if isCurrent {
+                    app.audio.seek(fraction: fraction)
+                } else {
+                    // Play from where the waveform was clicked.
+                    app.audio.play(track: track, inContext: [track] + related, contextTitle: track.title)
+                    app.audio.seek(fraction: fraction)
+                }
+            }
+
+            WaveformCommentsStrip(
+                comments: comments,
+                duration: track.durationSeconds > 0 ? track.durationSeconds : fallbackDuration,
+                currentTime: isCurrent ? currentPos : nil,
+                isPlaying: isPlayingThis,
+                onSelectTimestamp: { secs in
+                    if !isCurrent {
+                        app.audio.play(track: track, inContext: [track] + related, contextTitle: track.title)
+                    }
+                    app.audio.seek(seconds: secs)
+                },
+                onSelectUser: { user in
+                    app.router.navigate(to: .user(user))
+                }
+            )
+        }
+    }
+}
+
 // MARK: - Timed Waveform Comments Strip
+
+struct PinnedWaveformComment: Identifiable, Equatable {
+    let comment: SCComment
+    let fraction: Double
+    var id: Int { comment.id }
+}
+
+enum WaveformCommentPins {
+    /// Buckets timed comments into evenly spaced slots so avatars never pile on top of each other.
+    static func bucket(comments: [SCComment], duration: Double, slots: Int = 34) -> [PinnedWaveformComment] {
+        guard duration > 0, slots > 0 else { return [] }
+        var buckets: [Int: PinnedWaveformComment] = [:]
+        for c in comments {
+            guard let secs = c.timestampSeconds, secs >= 0, secs <= duration else { continue }
+            let frac = min(max(secs / duration, 0), 1)
+            let slot = min(Int(frac * Double(slots)), slots - 1)
+            if buckets[slot] == nil {
+                buckets[slot] = PinnedWaveformComment(comment: c, fraction: frac)
+            }
+        }
+        return buckets.values.sorted { $0.fraction < $1.fraction }
+    }
+
+    static func activeComment(
+        in pins: [PinnedWaveformComment],
+        hoveredID: Int?,
+        currentTime: Double?,
+        isPlaying: Bool
+    ) -> PinnedWaveformComment? {
+        if let hoveredID, let match = pins.first(where: { $0.id == hoveredID }) {
+            return match
+        }
+        guard isPlaying, let t = currentTime else { return nil }
+        return pins.min(by: {
+            abs(($0.comment.timestampSeconds ?? -999) - t) < abs(($1.comment.timestampSeconds ?? -999) - t)
+        }).flatMap { nearest in
+            guard let ts = nearest.comment.timestampSeconds, abs(ts - t) <= 2.5 else { return nil }
+            return nearest
+        }
+    }
+}
 
 /// Renders SoundCloud's signature timed comment avatars pinned along the waveform,
 /// plus a live pop-up comment bubble on hover or as playback crosses a comment's timestamp.
@@ -456,52 +529,41 @@ private struct WaveformCommentsStrip: View {
     var onSelectTimestamp: (Double) -> Void
     var onSelectUser: (SCUser) -> Void
 
+    @State private var pinnedComments: [PinnedWaveformComment]
     @State private var hoveredCommentID: Int?
     @State private var pillWidth: CGFloat = 220
 
-    private struct PinnedComment: Identifiable {
-        let comment: SCComment
-        let fraction: Double
-        var id: Int { comment.id }
-    }
-
-    /// Buckets timed comments into evenly spaced slots so avatars never pile on top of each other.
-    private var pinnedComments: [PinnedComment] {
-        guard duration > 0 else { return [] }
-        let slots = 34
-        var buckets: [Int: PinnedComment] = [:]
-        for c in comments {
-            guard let secs = c.timestampSeconds, secs >= 0, secs <= duration else { continue }
-            let frac = min(max(secs / duration, 0), 1)
-            let slot = min(Int(frac * Double(slots)), slots - 1)
-            if buckets[slot] == nil {
-                buckets[slot] = PinnedComment(comment: c, fraction: frac)
-            }
-        }
-        return buckets.values.sorted { $0.fraction < $1.fraction }
-    }
-
-    private var activeComment: PinnedComment? {
-        if let hoveredID = hoveredCommentID,
-           let match = pinnedComments.first(where: { $0.id == hoveredID }) {
-            return match
-        }
-        guard isPlaying, let t = currentTime else { return nil }
-        return pinnedComments.min(by: {
-            abs(($0.comment.timestampSeconds ?? -999) - t) < abs(($1.comment.timestampSeconds ?? -999) - t)
-        }).flatMap { nearest in
-            guard let ts = nearest.comment.timestampSeconds, abs(ts - t) <= 2.5 else { return nil }
-            return nearest
-        }
+    init(
+        comments: [SCComment],
+        duration: Double,
+        currentTime: Double?,
+        isPlaying: Bool,
+        onSelectTimestamp: @escaping (Double) -> Void,
+        onSelectUser: @escaping (SCUser) -> Void
+    ) {
+        self.comments = comments
+        self.duration = duration
+        self.currentTime = currentTime
+        self.isPlaying = isPlaying
+        self.onSelectTimestamp = onSelectTimestamp
+        self.onSelectUser = onSelectUser
+        self._pinnedComments = State(initialValue: WaveformCommentPins.bucket(comments: comments, duration: duration))
     }
 
     var body: some View {
+        let pins = pinnedComments
+        let active = WaveformCommentPins.activeComment(
+            in: pins,
+            hoveredID: hoveredCommentID,
+            currentTime: currentTime,
+            isPlaying: isPlaying
+        )
         VStack(alignment: .leading, spacing: 8) {
             GeometryReader { geo in
                 let w = max(geo.size.width - 20, 1)
                 ZStack(alignment: .leading) {
-                    ForEach(pinnedComments) { pin in
-                        let isHighlighted = activeComment?.id == pin.id
+                    ForEach(pins) { pin in
+                        let isHighlighted = active?.id == pin.id
                         Button {
                             if let secs = pin.comment.timestampSeconds {
                                 onSelectTimestamp(secs)
@@ -549,7 +611,7 @@ private struct WaveformCommentsStrip: View {
                 let totalW = geo.size.width
                 let trackW = max(totalW - 20, 1)
                 ZStack(alignment: .leading) {
-                    if let active = activeComment {
+                    if let active {
                         let pinCenterX = active.fraction * trackW + 10
                         let clampedX = min(max(pinCenterX - pillWidth / 2, 0), max(totalW - pillWidth, 0))
 
@@ -600,9 +662,15 @@ private struct WaveformCommentsStrip: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .animation(.easeOut(duration: 0.2), value: activeComment?.id)
+                .animation(.easeOut(duration: 0.2), value: active?.id)
             }
             .frame(height: 28)
+        }
+        .onChange(of: comments) { _, newComments in
+            pinnedComments = WaveformCommentPins.bucket(comments: newComments, duration: duration)
+        }
+        .onChange(of: duration) { _, newDuration in
+            pinnedComments = WaveformCommentPins.bucket(comments: comments, duration: newDuration)
         }
     }
 }

@@ -66,6 +66,7 @@ struct NativeMiniPlayerView: View {
         }
         // The panel is sized for the larger of the two layouts while switching; pin the card to its top.
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .environment(\.isLivePlaybackVisible, app.isMiniPanelVisible)
         .onAppear { onResize(Self.size(cover: coverMode)) }
     }
 
