@@ -21,10 +21,14 @@ struct FocusModeView: View {
     @State private var expanded = false
     /// Where the cover sits, in the overlay's coordinates, so the backdrop can embed it there.
     @State private var coverFrame: CGRect = .zero
-    /// When the cover last came to rest (after entering or a track change). Until then the
-    /// regular cover view is shown, because it carries the zoom and slide animations; afterwards
-    /// the backdrop's embedded, melting copy takes over and the view only shows on hover.
-    @State private var coverSettledAt: Date?
+    /// When the cover last came to rest (after entering or a track change), tagged with the track
+    /// ID so a track switch immediately clears it on the very first frame (even when the new
+    /// track's `CoverAtlas` is already cached) and preserves the full slide-in + bleed-in sequence.
+    @State private var coverSettled: (trackID: Int, at: Date)?
+    private var coverSettledAt: Date? {
+        guard let track, coverSettled?.trackID == track.id else { return nil }
+        return coverSettled?.at
+    }
     /// Drives the smear pulling back towards the cover while it's hovered.
     @State private var coverHover = CoverHoverRamp()
     @State private var settleTask: Task<Void, Never>?
@@ -170,11 +174,17 @@ struct FocusModeView: View {
         .onDisappear { idleTask?.cancel() }
         .onAppear {
             animate(to: true)
+            if let next = app.audio.queue.nextUpPreview {
+                FocusBackdropCache.shared.prewarm(track: next)
+            }
         }
         // The info stack is rebuilt per track (`.id`), which can swallow its hover-exit.
         .onChange(of: track?.id) { _, _ in
             overInfo = false
             settleCover()
+            if let next = app.audio.queue.nextUpPreview {
+                FocusBackdropCache.shared.prewarm(track: next)
+            }
         }
         .onChange(of: app.isFocusVisible) { _, visible in
             animate(to: visible)
@@ -205,11 +215,12 @@ struct FocusModeView: View {
     /// Shows the regular cover view while it animates, then hands over to the embedded copy.
     private func settleCover() {
         settleTask?.cancel()
-        coverSettledAt = nil
+        coverSettled = nil
+        let targetTrackID = track?.id
         settleTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(0.6))
-            guard !Task.isCancelled else { return }
-            coverSettledAt = Date()
+            guard !Task.isCancelled, let targetTrackID, self.track?.id == targetTrackID else { return }
+            coverSettled = (trackID: targetTrackID, at: Date())
         }
     }
 
@@ -218,7 +229,7 @@ struct FocusModeView: View {
             settleCover()
         } else {
             settleTask?.cancel()
-            coverSettledAt = nil
+            coverSettled = nil
         }
         if zoomCover {
             withAnimation(visible
@@ -458,10 +469,7 @@ private struct FocusBackdrop: View, Equatable {
                 // Starts from the 120 px artwork variant. Upscaling before the blur gives smaller
                 // texels, so less JPEG and texel structure survives. One-time cost per track.
                 // A light blur keeps enough colour variety for the regions to cut between.
-                LazyImage(request: ImageRequest(url: url, processors: [
-                    .resize(width: 360, unit: .pixels, upscale: true),
-                    .gaussianBlur(radius: 12),
-                ])) { state in
+                LazyImage(request: FocusBackdropCache.blurredColorRequest(for: url)) { state in
                     if let image = state.image {
                         // Same request as the Focus Mode cover view, so it comes from Nuke's cache.
                         LazyImage(url: coverURL) { coverState in
@@ -470,6 +478,7 @@ private struct FocusBackdrop: View, Equatable {
                                 source: state.imageContainer?.image,
                                 url: url,
                                 paused: reduceMotion,
+                                coverURL: coverURL,
                                 coverSource: coverState.imageContainer?.image,
                                 coverFrame: coverFrame,
                                 coverRadius: coverRadius,
@@ -511,10 +520,10 @@ private struct FocusBackdrop: View, Equatable {
 /// It's built once per track, from the already blurred colour bitmap (a little extra blur averages
 /// away its 8-bit steps), with Core Image rather than Nuke so nothing converts it back to 8 bits.
 private enum FoldShape {
-    private static let context = CIContext(options: [.workingFormat: CIFormat.RGBAh])
+    private static var context: CIContext { CoverFringe.sharedCIContext }
 
     /// The shape texture plus how decisively it should pick regions.
-    struct Result {
+    struct Result: @unchecked Sendable {
         let image: CGImage
         /// Multiplier on brightness differences in the shader. Blurring flattens a cover's
         /// brightness differences, most of all on low-contrast covers, until no layer clearly wins
@@ -820,7 +829,204 @@ private enum CoverAtlas {
         )
     }
 
-    private static let halfFloat = CIContext(options: [.workingFormat: CIFormat.RGBAh])
+    private static var halfFloat: CIContext { CoverFringe.sharedCIContext }
+}
+
+/// Caches Focus Mode's `FoldShape` and `CoverAtlas` textures across opens/track switches,
+/// deduplicates in-flight builds, and warms Core Image, Vision, and the SwiftUI `focusFolds`
+/// Metal pipeline once after launch so the first open of Focus Mode never hits a multi-second
+/// cold-compile stall.
+@MainActor
+final class FocusBackdropCache {
+    static let shared = FocusBackdropCache()
+
+    private final class ShapeEntry: NSObject {
+        let result: FoldShape.Result
+        init(_ result: FoldShape.Result) { self.result = result }
+    }
+
+    private final class AtlasEntry: NSObject {
+        let image: CGImage
+        init(_ image: CGImage) { self.image = image }
+    }
+
+    private let shapeCache: NSCache<NSURL, ShapeEntry> = {
+        let c = NSCache<NSURL, ShapeEntry>()
+        c.countLimit = 8
+        return c
+    }()
+
+    private let atlasCache: NSCache<NSURL, AtlasEntry> = {
+        let c = NSCache<NSURL, AtlasEntry>()
+        c.countLimit = 6
+        return c
+    }()
+
+    private var inFlightShapes: [URL: Task<FoldShape.Result?, Never>] = [:]
+    private var inFlightAtlases: [URL: Task<CGImage?, Never>] = [:]
+    private var hasWarmedUp = false
+    private var warmUpTask: Task<Void, Never>?
+
+    /// Shared Nuke request for Focus Mode's blurred colour texture so prewarming and `FocusBackdrop`
+    /// hit the exact same cache key.
+    static func blurredColorRequest(for url: URL) -> ImageRequest {
+        ImageRequest(url: url, processors: [
+            .resize(width: 360, unit: .pixels, upscale: true),
+            .gaussianBlur(radius: 12),
+        ])
+    }
+
+    fileprivate func cachedShape(for url: URL) -> FoldShape.Result? {
+        shapeCache.object(forKey: url as NSURL)?.result
+    }
+
+    func cachedAtlas(for url: URL) -> CGImage? {
+        atlasCache.object(forKey: url as NSURL)?.image
+    }
+
+    fileprivate func shape(for url: URL, source: NSImage) async -> FoldShape.Result? {
+        if let cached = cachedShape(for: url) { return cached }
+        if let existing = inFlightShapes[url] { return await existing.value }
+
+        let task = Task.detached(priority: .userInitiated) {
+            FoldShape.make(from: source)
+        }
+        inFlightShapes[url] = task
+        let result = await task.value
+        inFlightShapes[url] = nil
+        if let result {
+            shapeCache.setObject(ShapeEntry(result), forKey: url as NSURL)
+        }
+        return result
+    }
+
+    func atlas(for url: URL, source: NSImage) async -> CGImage? {
+        if let cached = cachedAtlas(for: url) { return cached }
+        if let existing = inFlightAtlases[url] { return await existing.value }
+
+        let task = Task.detached(priority: .userInitiated) {
+            CoverAtlas.make(from: source)
+        }
+        inFlightAtlases[url] = task
+        let result = await task.value
+        inFlightAtlases[url] = nil
+        if let result {
+            atlasCache.setObject(AtlasEntry(result), forKey: url as NSURL)
+        }
+        return result
+    }
+
+    /// Runs once after app launch (yielding to startup and initial audio buffering):
+    /// 1. Pre-stitches `ShaderLibrary.focusFolds` Metal PSO on a tiny 8×8 offscreen render.
+    /// 2. Prewarms the initial track's `FoldShape` + `CoverAtlas` (which also warms Core Image
+    ///    and Vision on real artwork), or falls back to a tiny 64×64 pipeline warmup if no track
+    ///    is restored yet.
+    func warmUp(initialTrack: SCTrack? = nil) {
+        guard !hasWarmedUp else { return }
+        hasWarmedUp = true
+        warmUpTask = Task(priority: .utility) { [weak self] in
+            try? await Task.sleep(for: .milliseconds(700))
+            guard !Task.isCancelled else { return }
+            await AudioPriorityGate.shared.waitUntilAudioReady()
+            guard !Task.isCancelled, let self else { return }
+
+            Self.warmUpMetalShaderPSO()
+
+            if let initialTrack, initialTrack.resolvedArtworkURL(size: .large) != nil {
+                await self.prewarmTrackNow(initialTrack)
+            } else {
+                await Task.detached(priority: .utility) {
+                    CoverFringe.warmUpPipelines()
+                }.value
+            }
+        }
+    }
+
+    /// Prebuilds `FoldShape` and `CoverAtlas` for `track` into the cache in the background
+    /// (called for the next track while Focus Mode is open so track switches have instant folds
+    /// while preserving the full settle + smear bleed-in).
+    func prewarm(track: SCTrack) {
+        let smallURL = track.resolvedArtworkURL(size: .small)
+        let largeURL = track.resolvedArtworkURL(size: .large)
+        let needsShape = smallURL.map { cachedShape(for: $0) == nil && inFlightShapes[$0] == nil } ?? false
+        let needsAtlas = largeURL.map { cachedAtlas(for: $0) == nil && inFlightAtlases[$0] == nil } ?? false
+        guard needsShape || needsAtlas else { return }
+
+        Task(priority: .utility) { [weak self] in
+            await AudioPriorityGate.shared.waitUntilAudioReady()
+            guard !Task.isCancelled, let self else { return }
+            await self.prewarmTrackNow(track)
+        }
+    }
+
+    func removeAll() {
+        shapeCache.removeAllObjects()
+        atlasCache.removeAllObjects()
+    }
+
+    private func prewarmTrackNow(_ track: SCTrack) async {
+        let smallURL = track.resolvedArtworkURL(size: .small)
+        let largeURL = track.resolvedArtworkURL(size: .large)
+        let needsShape = smallURL.map { cachedShape(for: $0) == nil } ?? false
+        let needsAtlas = largeURL.map { cachedAtlas(for: $0) == nil } ?? false
+
+        async let shapeWork: Void = {
+            guard needsShape, let smallURL else { return }
+            guard let blurred = try? await ImagePipeline.shared.image(for: Self.blurredColorRequest(for: smallURL)) else { return }
+            _ = await self.shape(for: smallURL, source: blurred)
+        }()
+
+        async let atlasWork: Void = {
+            guard needsAtlas, let largeURL else { return }
+            guard let cover = try? await ImagePipeline.shared.image(for: largeURL) else { return }
+            _ = await self.atlas(for: largeURL, source: cover)
+        }()
+
+        _ = await (shapeWork, atlasWork)
+    }
+
+    /// Triggers SwiftUI/Core Animation's lazy Metal PSO stitching for `ShaderLibrary.focusFolds`
+    /// on an 8×8 offscreen frame so the first visible Focus Mode open doesn't stall linking it.
+    private static func warmUpMetalShaderPSO() {
+        guard let cg = makeWarmupImage() else { return }
+        let img = Image(decorative: cg, scale: 1)
+        let probe = Rectangle()
+            .colorEffect(ShaderLibrary.focusFolds(
+                .image(img),
+                .image(img),
+                .image(img),
+                .float2(CGSize(width: 8, height: 8)),
+                .float(2.8),
+                .float(1.0),
+                .float4(1, 0, 0, 1), .float2(0, 0),
+                .float4(1, 0, 0, 1), .float2(0, 0),
+                .float4(1, 0, 0, 1), .float2(0, 0),
+                .float4(2, 2, 4, 4),
+                .float(1),
+                .float(1),
+                .float(1),
+                .float(0),
+                .float(4),
+                .float(0.5),
+                .float(1.0),
+                .float(0.5)
+            ))
+            .frame(width: 8, height: 8)
+        let renderer = ImageRenderer(content: probe)
+        renderer.scale = 1
+        _ = renderer.cgImage
+    }
+
+    private static func makeWarmupImage() -> CGImage? {
+        guard let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: nil, width: 4, height: 21, bitsPerComponent: 8, bytesPerRow: 4 * 4,
+                  space: srgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
+        ctx.setFillColor(red: 0.4, green: 0.5, blue: 0.6, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 4, height: 21))
+        return ctx.makeImage()
+    }
 }
 
 /// Drives the `focusFolds` Metal shader (FocusFolds.metal). The three layers' motion is computed
@@ -832,8 +1038,9 @@ private struct FoldField: View {
     let source: NSImage?
     let url: URL
     let paused: Bool
-    /// Cover bitmap to embed (nil until loaded), where it sits, and when it came to rest. The
-    /// embedded copy fades in over 0.4 s from then, matching the cover view's fade-out above it.
+    /// Cover artwork URL for cache keying, and its bitmap (nil until loaded). The embedded copy
+    /// fades in over 0.4 s once settled, matching the cover view's fade-out above it.
+    let coverURL: URL?
     let coverSource: NSImage?
     let coverFrame: CGRect
     let coverRadius: CGFloat
@@ -851,6 +1058,8 @@ private struct FoldField: View {
     /// The sharp cover plus the blurred copies its smear reads from (see `CoverAtlas`). Nil until
     /// built; the embedded cover stays hidden until then.
     @State private var coverAtlas: Image?
+    /// URL the current `coverAtlas` was built for, so cache hits in `init` aren't rebuilt in `.task`.
+    @State private var coverAtlasURL: URL?
     /// The atlas's width in pixels, for the shader's lookups (see `atlasN` in FocusFolds.metal).
     @State private var coverAtlasWidth: Float = 1
     /// When the atlas arrived: the hand-over (embedded cover fading in, smear pouring out) runs
@@ -858,6 +1067,48 @@ private struct FoldField: View {
     @State private var coverAtlasAt: Date?
     /// See `FoldShape.Result.decisiveness`. 2.8 until the shape texture is measured.
     @State private var decisiveness: Float = 2.8
+
+    @MainActor
+    init(
+        image: Image,
+        source: NSImage?,
+        url: URL,
+        paused: Bool,
+        coverURL: URL?,
+        coverSource: NSImage?,
+        coverFrame: CGRect,
+        coverRadius: CGFloat,
+        coverSettledAt: Date?,
+        coverHover: CoverHoverRamp,
+        pulseTrack: SCTrack?,
+        audio: AudioEngine
+    ) {
+        self.image = image
+        self.source = source
+        self.url = url
+        self.paused = paused
+        self.coverURL = coverURL
+        self.coverSource = coverSource
+        self.coverFrame = coverFrame
+        self.coverRadius = coverRadius
+        self.coverSettledAt = coverSettledAt
+        self.coverHover = coverHover
+        self.pulseTrack = pulseTrack
+        self.audio = audio
+
+        if let cachedShape = FocusBackdropCache.shared.cachedShape(for: url) {
+            _shape = State(initialValue: Image(decorative: cachedShape.image, scale: 1))
+            _decisiveness = State(initialValue: cachedShape.decisiveness)
+        }
+        if let coverURL, let cachedAtlas = FocusBackdropCache.shared.cachedAtlas(for: coverURL) {
+            _coverAtlas = State(initialValue: Image(decorative: cachedAtlas, scale: 1))
+            _coverAtlasURL = State(initialValue: coverURL)
+            _coverAtlasWidth = State(initialValue: Float(cachedAtlas.width))
+            // `coverSettledAt` stays nil during the 0.6 s zoom/slide-in, so `max(coverSettledAt, coverAtlasAt)`
+            // still starts the full 0.4 s cover handover and 1.2 s smear bleed-in once the cover settles.
+            _coverAtlasAt = State(initialValue: Date())
+        }
+    }
 
     /// Time origin: when this backdrop appeared (the view is recreated for each track). Shader maths
     /// is single-precision, so `t` must stay small: measured from app launch it would keep growing,
@@ -933,9 +1184,14 @@ private struct FoldField: View {
             }
         }
         .task(id: url) {
+            if let cached = FocusBackdropCache.shared.cachedShape(for: url) {
+                decisiveness = cached.decisiveness
+                shape = Image(decorative: cached.image, scale: 1)
+                return
+            }
             // If the bitmap can't be read, fall back to the colour image so the backdrop still shows.
             guard let source,
-                  let made = await Task.detached(priority: .userInitiated, operation: { FoldShape.make(from: source) }).value
+                  let made = await FocusBackdropCache.shared.shape(for: url, source: source)
             else {
                 shape = image
                 return
@@ -949,12 +1205,29 @@ private struct FoldField: View {
                   let waveform = await WaveformCache.shared.waveform(for: url) else { return }
             pulse = FocusPulse(waveform: waveform, duration: Double(pulseTrack.fullDuration ?? pulseTrack.duration) / 1000)
         }
-        .task(id: coverSource.map(ObjectIdentifier.init)) {
+        .task(id: "\(coverURL?.absoluteString ?? "")#\(coverSource.map { ObjectIdentifier($0).hashValue } ?? 0)") {
+            if let coverURL, coverAtlasURL == coverURL, coverAtlas != nil {
+                return
+            }
+            if let coverURL, let cached = FocusBackdropCache.shared.cachedAtlas(for: coverURL) {
+                coverAtlasURL = coverURL
+                coverAtlasWidth = Float(cached.width)
+                coverAtlas = Image(decorative: cached, scale: 1)
+                coverAtlasAt = Date()
+                return
+            }
             coverAtlas = nil
+            coverAtlasURL = nil
             coverAtlasAt = nil
-            guard let coverSource,
-                  let made = await Task.detached(priority: .userInitiated, operation: { CoverAtlas.make(from: coverSource) }).value
-            else { return }
+            guard let coverSource else { return }
+            let made: CGImage?
+            if let coverURL {
+                made = await FocusBackdropCache.shared.atlas(for: coverURL, source: coverSource)
+            } else {
+                made = await Task.detached(priority: .userInitiated, operation: { CoverAtlas.make(from: coverSource) }).value
+            }
+            guard let made else { return }
+            coverAtlasURL = coverURL
             coverAtlasWidth = Float(made.width)
             coverAtlas = Image(decorative: made, scale: 1)
             coverAtlasAt = Date()

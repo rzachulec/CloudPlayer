@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 @testable import CloudPlayer
@@ -74,5 +75,31 @@ final class CacheAndRouterTests: XCTestCase {
         router.search(HashtagButton.normalize("#Deep House"))
         XCTAssertEqual(router.current, .search("Deep House"))
         XCTAssertTrue(router.canGoBack)
+    }
+
+    @MainActor
+    func testFocusBackdropCacheStoresAndClearsCoverAtlas() async {
+        let cache = FocusBackdropCache()
+        let url = URL(string: "https://example.com/art-\(UUID().uuidString).jpg")!
+        XCTAssertNil(cache.cachedAtlas(for: url))
+
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
+        let ctx = CGContext(
+            data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 64 * 4,
+            space: srgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        ctx.setFillColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+        let cg = ctx.makeImage()!
+        let image = NSImage(cgImage: cg, size: NSSize(width: 64, height: 64))
+
+        let built = await cache.atlas(for: url, source: image)
+        XCTAssertNotNil(built)
+        XCTAssertEqual(built?.width, 64)
+        XCTAssertNotNil(cache.cachedAtlas(for: url))
+        XCTAssertEqual(cache.cachedAtlas(for: url)?.width, built?.width)
+
+        cache.removeAll()
+        XCTAssertNil(cache.cachedAtlas(for: url))
     }
 }
