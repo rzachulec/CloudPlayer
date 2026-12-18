@@ -313,4 +313,64 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(validTracks.map(\.id), [10, 20])
         XCTAssertEqual(page.nextHref, "https://api-v2.soundcloud.com/users/1/track_likes?offset=next")
     }
+
+    @MainActor
+    func testAudioEngineUses5HzPositionIntervalAndLivePositionFallback() {
+        XCTAssertEqual(AudioEngine.positionUpdateInterval, 0.2, accuracy: 0.0001)
+        XCTAssertEqual(AudioEngine.bufferHealthCheckInterval, 1.0, accuracy: 0.0001)
+
+        let engine = AudioEngine(api: SoundCloudAPI())
+        var queue = PlaybackQueue()
+        queue.play(track: track(101), inContext: [track(101)])
+        engine.restore(queue.snapshot, position: 42.5)
+        XCTAssertEqual(engine.position, 42.5, accuracy: 0.001)
+        XCTAssertEqual(engine.livePosition, 42.5, accuracy: 0.001)
+    }
+
+    func testScrubberQuantizesSubPixelWidths() {
+        // At 2x Retina, 0.5pt is one physical pixel: tiny sub-pixel deltas coalesce.
+        let w1 = NativeThinScrubber.quantizedFillWidth(width: 200, fraction: 0.5001, scale: 2)
+        let w2 = NativeThinScrubber.quantizedFillWidth(width: 200, fraction: 0.5009, scale: 2)
+        XCTAssertEqual(w1, 100.0)
+        XCTAssertEqual(w2, 100.0)
+        // Moving past half a pixel advances by exactly 0.5pt.
+        let w3 = NativeThinScrubber.quantizedFillWidth(width: 200, fraction: 0.502, scale: 2)
+        XCTAssertEqual(w3, 100.5)
+        // Clamps out-of-range inputs safely.
+        XCTAssertEqual(NativeThinScrubber.quantizedFillWidth(width: 200, fraction: -0.5, scale: 2), 0)
+        XCTAssertEqual(NativeThinScrubber.quantizedFillWidth(width: 200, fraction: 1.5, scale: 2), 200)
+        XCTAssertEqual(NativeThinScrubber.quantizedFillWidth(width: 200, fraction: 0.251, scale: 1), 50)
+    }
+
+    func testWaveformCommentPinsBucketingAndActiveSelection() {
+        let c1 = SCComment(id: 1, body: "Intro", timestamp: 10_000, createdAt: nil, user: nil)
+        let c2 = SCComment(id: 2, body: "Same slot as c1", timestamp: 10_500, createdAt: nil, user: nil)
+        let c3 = SCComment(id: 3, body: "Drop", timestamp: 90_000, createdAt: nil, user: nil)
+        let c4 = SCComment(id: 4, body: "Out of range", timestamp: 250_000, createdAt: nil, user: nil)
+        let c5 = SCComment(id: 5, body: "No timestamp", timestamp: nil, createdAt: nil, user: nil)
+
+        let pins = WaveformCommentPins.bucket(comments: [c3, c1, c2, c4, c5], duration: 180)
+        // Deduplicated same slot (c1 wins over c2), skipped out-of-range/nil, sorted ascending.
+        XCTAssertEqual(pins.map(\.id), [1, 3])
+        XCTAssertLessThan(pins[0].fraction, pins[1].fraction)
+
+        // Playing within 2.5s window selects nearest pin.
+        XCTAssertEqual(
+            WaveformCommentPins.activeComment(in: pins, hoveredID: nil, currentTime: 91.5, isPlaying: true)?.id,
+            3
+        )
+        // Outside 2.5s window returns nil.
+        XCTAssertNil(
+            WaveformCommentPins.activeComment(in: pins, hoveredID: nil, currentTime: 50.0, isPlaying: true)
+        )
+        // Paused returns nil unless hovered.
+        XCTAssertNil(
+            WaveformCommentPins.activeComment(in: pins, hoveredID: nil, currentTime: 90.0, isPlaying: false)
+        )
+        // Hover overrides playback position even when paused.
+        XCTAssertEqual(
+            WaveformCommentPins.activeComment(in: pins, hoveredID: 1, currentTime: 90.0, isPlaying: false)?.id,
+            1
+        )
+    }
 }

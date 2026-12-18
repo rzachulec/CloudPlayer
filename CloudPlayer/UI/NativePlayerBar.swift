@@ -260,7 +260,7 @@ struct NowPlayingInfo: View {
                 .modifier(ScrubDimmed(active: textHidden))
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                scrubTimes(audio: audio)
+                ScrubTimesLabel(audio: audio, preview: scrubPreview, active: scrubEngaged)
                     .opacity(scrubEngaged ? 1 : 0)
                     // Rise by exactly as much as the scrubber grows upward, keeping the gap constant.
                     .offset(y: scrubEngaged
@@ -325,14 +325,25 @@ struct NowPlayingInfo: View {
         .frame(maxWidth: .infinity)
         .disabled(!audio.hasTrack)
     }
+}
 
-    /// Elapsed on the left, total on the right, sitting where the title/artist were.
-    private func scrubTimes(audio: AudioEngine) -> some View {
-        let fraction = min(max(scrubPreview ?? (audio.duration > 0 ? audio.position / audio.duration : 0), 0), 1)
-        return HStack {
-            Text(formatTime(fraction * audio.duration))
+/// Elapsed on the left, total on the right, sitting where the title/artist were.
+/// Isolated in its own view so `NowPlayingInfo` never re-evaluates on playback ticks, and only
+/// observes `audio.position` while the scrubber is engaged in a visible window.
+private struct ScrubTimesLabel: View {
+    let audio: AudioEngine
+    let preview: Double?
+    let active: Bool
+    @Environment(\.isLivePlaybackVisible) private var isLiveVisible
+
+    var body: some View {
+        let duration = audio.duration
+        let currentPos = (active && isLiveVisible) ? audio.position : audio.livePosition
+        let fraction = min(max(preview ?? (duration > 0 ? currentPos / duration : 0), 0), 1)
+        HStack {
+            Text(formatTime(fraction * duration))
             Spacer()
-            Text(formatTime(audio.duration))
+            Text(formatTime(duration))
         }
         .font(.system(size: 12, weight: .semibold).monospacedDigit())
     }
@@ -350,7 +361,7 @@ private struct ScrubDimmed: ViewModifier {
     }
 }
 
-private struct NativeThinScrubber: View {
+struct NativeThinScrubber: View {
     @Bindable var audio: AudioEngine
     @Binding var engaged: Bool
     @Binding var preview: Double?
@@ -369,22 +380,23 @@ private struct NativeThinScrubber: View {
     /// Shared by the bar so the times rise in step with the line growing.
     static let growAnimation = Animation.spring(response: 0.26, dampingFraction: 0.86)
 
+    /// Rounds the filled capsule width to whole screen pixels so sub-pixel playback ticks don't
+    /// trigger unnecessary SwiftUI / AppKit redraws.
+    static func quantizedFillWidth(width: CGFloat, fraction: Double, scale: CGFloat) -> CGFloat {
+        let clampedFraction = min(max(fraction, 0), 1)
+        let s = max(scale, 1)
+        return (max(width, 0) * clampedFraction * s).rounded() / s
+    }
+
     var body: some View {
         let enabled = audio.hasTrack && audio.duration > 0
-        let fraction = min(max(scrub ?? (audio.duration > 0 ? audio.position / audio.duration : 0), 0), 1)
         let active = enabled && (hovering || scrub != nil)
         GeometryReader { geo in
             // The line is drawn as a bottom-aligned overlay so it can't affect layout: growing
             // past the row's free space would otherwise enlarge the frame and push its bottom down.
             Color.clear
                 .overlay(alignment: .bottom) {
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(.primary.opacity(0.25))
-                        Capsule().fill(.primary.opacity(active ? 0.95 : 0.75))
-                            .frame(width: geo.size.width * fraction)
-                    }
-                    .frame(height: active ? Self.activeThickness : Self.restThickness)
-                    .padding(.bottom, (Self.rowHeight - Self.restThickness) / 2)
+                    ScrubberBar(audio: audio, scrub: scrub, active: active, width: geo.size.width)
                 }
                 .contentShape(Rectangle())
             .onHover { inside in
@@ -418,6 +430,45 @@ private struct NativeThinScrubber: View {
         }
         // Full row height so the whole third is grabbable, not just the thin line.
         .frame(height: Self.rowHeight)
+    }
+}
+
+/// Leaf view that observes `audio.position` (only when its window is visible and not dragging)
+/// and quantizes the filled capsule width to whole screen pixels so sub-pixel ticks don't dirty
+/// the backing store (especially important inside the translucent floating Mini Player panel).
+private struct ScrubberBar: View {
+    let audio: AudioEngine
+    let scrub: Double?
+    let active: Bool
+    let width: CGFloat
+    @Environment(\.isLivePlaybackVisible) private var isLiveVisible
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let duration = audio.duration
+        let currentPos: Double = {
+            if scrub != nil { return 0 }
+            return isLiveVisible ? audio.position : audio.livePosition
+        }()
+        let fraction = min(max(scrub ?? (duration > 0 ? currentPos / duration : 0), 0), 1)
+        let fillWidth = NativeThinScrubber.quantizedFillWidth(width: width, fraction: fraction, scale: displayScale)
+        ScrubberBarVisual(fillWidth: fillWidth, active: active)
+            .equatable()
+    }
+}
+
+private struct ScrubberBarVisual: View, Equatable {
+    let fillWidth: CGFloat
+    let active: Bool
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            Capsule().fill(.primary.opacity(0.25))
+            Capsule().fill(.primary.opacity(active ? 0.95 : 0.75))
+                .frame(width: fillWidth)
+        }
+        .frame(height: active ? NativeThinScrubber.activeThickness : NativeThinScrubber.restThickness)
+        .padding(.bottom, (NativeThinScrubber.rowHeight - NativeThinScrubber.restThickness) / 2)
     }
 }
 

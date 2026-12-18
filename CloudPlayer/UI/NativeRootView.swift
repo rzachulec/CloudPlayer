@@ -22,6 +22,7 @@ struct NativeRootView: View {
             }
         case .signedIn:
             NativeMainShell(app: app, onMini: onMini, onSignOut: onSignOut)
+                .environment(\.isLivePlaybackVisible, app.isMainWindowVisible && !app.isFocusVisible)
         }
     }
 }

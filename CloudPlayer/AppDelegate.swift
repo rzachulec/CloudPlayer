@@ -61,8 +61,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             NSApp.terminate(nil)
         } else {
             sender.orderOut(nil)
+            if sender === miniPanel {
+                miniPanel.contentView = nil
+            }
         }
         return false
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        if notification.object as? NSWindow === mainWindow {
+            syncMainWindowVisibility()
+        }
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        if notification.object as? NSWindow === mainWindow {
+            syncMainWindowVisibility()
+        }
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        if notification.object as? NSWindow === mainWindow {
+            syncMainWindowVisibility()
+        } else if notification.object as? NSWindow === miniPanel {
+            syncMiniPanelVisibility()
+        }
+    }
+
+    func applicationDidHide(_ notification: Notification) {
+        app.isMainWindowVisible = false
+        app.isMiniPanelVisible = false
+    }
+
+    func applicationDidUnhide(_ notification: Notification) {
+        syncMainWindowVisibility()
+        syncMiniPanelVisibility()
+    }
+
+    private func syncMainWindowVisibility() {
+        let visible = mainWindow.isVisible
+            && !mainWindow.isMiniaturized
+            && mainWindow.occlusionState.contains(.visible)
+        if app.isMainWindowVisible != visible {
+            app.isMainWindowVisible = visible
+        }
+    }
+
+    private func syncMiniPanelVisibility() {
+        let visible = miniPanel.isVisible && miniPanel.occlusionState.contains(.visible)
+        if app.isMiniPanelVisible != visible {
+            app.isMiniPanelVisible = visible
+        }
     }
 
     func windowDidResize(_ notification: Notification) {
@@ -139,14 +188,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         p.isReleasedWhenClosed = false
         p.delegate = self
 
-        let host = NSHostingView(rootView: NativeMiniPlayerView(
-            app: app,
-            onExpand: { [weak self] in self?.exitMini() },
-            onResize: { [weak self] size in self?.resizeMini(to: size) }
-        ))
-        // The view sizes the panel itself (compact ↔ cover), keeping the top edge in place.
-        host.sizingOptions = []
-        p.contentView = host
         p.setContentSize(NativeMiniPlayerView.size(cover: UserDefaults.standard.bool(forKey: "miniPlayerCoverMode")))
         p.invalidateShadow()
 
@@ -155,6 +196,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         p.setFrameAutosaveName("MiniPlayerV2")
         miniPanel = p
+    }
+
+    private func mountMiniContentIfNeeded() {
+        guard !(miniPanel.contentView is NSHostingView<NativeMiniPlayerView>) else { return }
+        let host = NSHostingView(rootView: NativeMiniPlayerView(
+            app: app,
+            onExpand: { [weak self] in self?.exitMini() },
+            onResize: { [weak self] size in self?.resizeMini(to: size) }
+        ))
+        // The view sizes the panel itself (compact ↔ cover), keeping the top edge in place.
+        host.sizingOptions = []
+        miniPanel.contentView = host
+        miniPanel.invalidateShadow()
     }
 
     /// Resizes the mini panel to `size`, growing / shrinking downward from its top edge
@@ -209,12 +263,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         fw.orderOut(nil)
         fw.contentView = nil
-        mainWindow.makeKeyAndOrderFront(nil)
+        if mainWindow.isVisible {
+            mainWindow.makeKeyAndOrderFront(nil)
+        }
     }
 
     private func enterMini() {
+        app.exitFocusMode(immediate: true)
         hideFocusOverlay()
-        app.exitFocusMode()
         // Hiding a fullscreen window would leave an empty fullscreen Space behind,
         // so leave fullscreen first and switch to the mini player once that finishes.
         if mainWindow.styleMask.contains(.fullScreen) {
@@ -223,12 +279,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             mainWindow.toggleFullScreen(nil)
             return
         }
+        app.isMainWindowVisible = false
         mainWindow.orderOut(nil)
+        app.isMiniPanelVisible = true
+        mountMiniContentIfNeeded()
         miniPanel.orderFrontRegardless()
     }
 
     private func exitMini() {
+        app.isMiniPanelVisible = false
         miniPanel.orderOut(nil)
+        miniPanel.contentView = nil
         showMain()
     }
 
@@ -236,6 +297,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @objc func toggleMini(_ sender: Any?) { miniPanel.isVisible ? exitMini() : enterMini() }
     @objc func showMain(_ sender: Any? = nil) {
+        app.isMainWindowVisible = true
         mainWindow.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
