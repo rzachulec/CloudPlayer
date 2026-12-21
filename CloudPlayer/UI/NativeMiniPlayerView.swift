@@ -4,14 +4,15 @@ import SwiftUI
 
 /// Floating mini player backed by `AudioEngine`, in two layouts:
 /// - **Compact**: small cover on the left, the pill's title / artist / scrubber stack in the middle
-///   (transport + shuffle / repeat replace the title on hover), main-window and like buttons on the right.
+///   (transport + shuffle / like replace the title on hover), main-window and focus-mode buttons on the right.
 /// - **Cover**: a square of the artwork itself, with the same stack along the bottom and the
-///   main-window / like buttons appearing on hover. Clicking the cover switches between the two.
+///   main-window / focus-mode buttons appearing on hover. Clicking the cover switches between the two.
 /// Both show traffic lights on hover: close quits (like the main window), zoom switches layouts,
 /// minimise is disabled.
 struct NativeMiniPlayerView: View {
     @Bindable var app: AppController
     var onExpand: () -> Void
+    var onFocus: () -> Void
     /// Asks the panel to take this content size (top edge stays put).
     var onResize: (CGSize) -> Void
 
@@ -84,7 +85,7 @@ struct NativeMiniPlayerView: View {
             info(track: track)
 
             VStack(spacing: 6) {
-                windowButtons(track: track)
+                windowButtons()
             }
         }
         .padding(.leading, 14)
@@ -114,7 +115,7 @@ struct NativeMiniPlayerView: View {
             VStack(spacing: 0) {
                 HStack(spacing: 4) {
                     Spacer()
-                    windowButtons(track: track)
+                    windowButtons()
                 }
                 .padding(.top, 10)
                 .padding(.trailing, 10)
@@ -150,7 +151,7 @@ struct NativeMiniPlayerView: View {
         .matchedGeometryEffect(id: "artwork", in: art)
     }
 
-    /// The pill's title / artist / scrubber stack; transport (with shuffle / repeat) takes the
+    /// The pill's title / artist / scrubber stack; transport (with shuffle / like) takes the
     /// title rows while the pointer is over the player.
     private func info(track: SCTrack?) -> some View {
         NowPlayingInfo(
@@ -158,23 +159,25 @@ struct NativeMiniPlayerView: View {
             track: track,
             onOpenTrack: { t in onExpand(); app.router.navigate(to: .track(t)) },
             onOpenUser: { u in onExpand(); app.router.navigate(to: .user(u)) },
-            showsTransport: hovering && app.audio.hasTrack
+            showsTransport: hovering && app.audio.hasTrack,
+            isLiked: track.map { app.library.isLiked($0.id) } ?? false,
+            onToggleLike: track.map { t in { app.toggleLike(t) } }
         )
         .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder
-    private func windowButtons(track: SCTrack?) -> some View {
-        let liked = track.map { app.library.isLiked($0.id) } ?? false
+    private func windowButtons() -> some View {
         IconButton(symbol: "pip.exit", size: 11, help: "Open Main Window (⇧⌘M)", action: onExpand)
             .foregroundStyle(.secondary)
         IconButton(
-            symbol: liked ? "heart.fill" : "heart",
-            size: 12,
-            active: liked,
-            help: liked ? "Unlike" : "Like"
-        ) { app.toggleLikeCurrentTrack() }
-            .disabled(!app.audio.hasTrack)
+            symbol: "arrow.up.left.and.arrow.down.right",
+            size: 11,
+            help: "Focus Mode (⇧⌘F)",
+            action: onFocus
+        )
+        .foregroundStyle(.secondary)
+        .disabled(!app.audio.hasTrack)
     }
 
     private func handleTrafficLight(_ type: NSWindow.ButtonType, window: NSWindow?) {
@@ -284,6 +287,6 @@ private struct NativeDraggableMaterial: NSViewRepresentable {
 #if DEBUG
 #Preview {
     @Previewable @State var app = AppController.preview()
-    NativeMiniPlayerView(app: app, onExpand: {}, onResize: { _ in })
+    NativeMiniPlayerView(app: app, onExpand: {}, onFocus: {}, onResize: { _ in })
 }
 #endif

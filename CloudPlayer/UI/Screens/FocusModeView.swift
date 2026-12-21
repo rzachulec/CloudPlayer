@@ -12,9 +12,11 @@ struct FocusModeView: View {
     var cornerRadius: CGFloat = 16
     /// The main window this overlay covers; its close/minimise/zoom are mirrored on hover.
     weak var hostWindow: NSWindow?
+    var onMini: () -> Void = {}
 
     @State private var controlsVisible = false
     @State private var overTrafficLights = false
+    @State private var overMiniButton = false
     @State private var overInfo = false
     @State private var idleTask: Task<Void, Never>?
     @State private var isCoverHovered = false
@@ -118,7 +120,9 @@ struct FocusModeView: View {
                                 track: track,
                                 onOpenTrack: { t in app.exitFocusMode(); app.router.navigate(to: .track(t)) },
                                 onOpenUser: { u in app.exitFocusMode(); app.router.navigate(to: .user(u)) },
-                                showsTransport: overInfo && expanded
+                                showsTransport: overInfo && expanded,
+                                isLiked: app.library.isLiked(track.id),
+                                onToggleLike: { app.toggleLike(track) }
                             )
                             .frame(width: artSize)
                             // Controls only come up when the pointer is near the title, so the
@@ -156,6 +160,16 @@ struct FocusModeView: View {
             // The overlay hides the main window's traffic lights, so show stand-ins in the
             // same spot that act on the main window, appearing on pointer movement.
             FocusTrafficLights(window: hostWindow) { overTrafficLights = $0 }
+                .opacity(controlsVisible && expanded ? 1 : 0)
+                .allowsHitTesting(controlsVisible && expanded)
+
+            // Minimal shortcut to Mini Player, opposite the traffic lights and shown only on hover.
+            IconButton(symbol: "pip.enter", size: 13, help: "Mini Player (⇧⌘M)", action: onMini)
+                .foregroundStyle(.secondary)
+                .onHover { overMiniButton = $0 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .padding(.top, 14)
+                .padding(.trailing, 16)
                 .opacity(controlsVisible && expanded ? 1 : 0)
                 .allowsHitTesting(controlsVisible && expanded)
         }
@@ -200,7 +214,7 @@ struct FocusModeView: View {
             try? await Task.sleep(for: .seconds(2.2))
             guard !Task.isCancelled else { return }
             // Keep them up while the pointer rests on them.
-            if overTrafficLights || overInfo { return }
+            if overTrafficLights || overMiniButton || overInfo { return }
             hideControls()
             NSCursor.setHiddenUntilMouseMoves(true)
         }

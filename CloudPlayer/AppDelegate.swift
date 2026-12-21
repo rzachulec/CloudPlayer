@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, NSMenuItemValidation {
     let app = AppController()
     private var mainWindow: NSWindow!
     private var focusWindow: FocusOverlayWindow?
@@ -203,6 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let host = NSHostingView(rootView: NativeMiniPlayerView(
             app: app,
             onExpand: { [weak self] in self?.exitMini() },
+            onFocus: { [weak self] in self?.enterFocusFromMini() },
             onResize: { [weak self] size in self?.resizeMini(to: size) }
         ))
         // The view sizes the panel itself (compact ↔ cover), keeping the top edge in place.
@@ -248,7 +249,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             focusWindow = fw
         }
         let cornerRadius: CGFloat = isFullScreen ? 0 : 16
-        fw.contentView = NSHostingView(rootView: FocusModeView(app: app, cornerRadius: cornerRadius, hostWindow: mainWindow))
+        fw.contentView = NSHostingView(rootView: FocusModeView(
+            app: app,
+            cornerRadius: cornerRadius,
+            hostWindow: mainWindow,
+            onMini: { [weak self] in self?.enterMini() }
+        ))
         fw.setFrame(mainWindow.frame, display: true)
         if fw.parent !== mainWindow {
             mainWindow.addChildWindow(fw, ordered: .above)
@@ -293,10 +299,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         showMain()
     }
 
+    private func enterFocusFromMini() {
+        guard app.audio.hasTrack else { return }
+        app.isMiniPanelVisible = false
+        miniPanel.orderOut(nil)
+        miniPanel.contentView = nil
+        app.isMainWindowVisible = true
+        mainWindow.orderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        app.enterFocusMode()
+    }
+
     // MARK: Actions
 
+    @objc func toggleFocus(_ sender: Any?) {
+        if app.isFocusMode {
+            app.exitFocusMode()
+        } else if miniPanel.isVisible {
+            enterFocusFromMini()
+        } else {
+            app.enterFocusMode()
+        }
+    }
     @objc func toggleMini(_ sender: Any?) { miniPanel.isVisible ? exitMini() : enterMini() }
     @objc func showMain(_ sender: Any? = nil) {
+        if app.isFocusMode {
+            app.exitFocusMode()
+        }
+        if miniPanel.isVisible {
+            app.isMiniPanelVisible = false
+            miniPanel.orderOut(nil)
+            miniPanel.contentView = nil
+        }
         app.isMainWindowVisible = true
         mainWindow.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -426,6 +460,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         menu.addItem(submenu("View", [
             item("Toggle Sidebar", #selector(toggleSidebarColumn(_:)), "s", [.command, .control], target: self),
             .separator(),
+            item("Focus Mode", #selector(toggleFocus(_:)), "f", [.command, .shift], target: self),
             item("Mini Player", #selector(toggleMini(_:)), "m", [.command, .shift], target: self),
         ]))
         var go: [NSMenuItem] = [
@@ -467,6 +502,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         statusItem.menu = m
     }
 
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleFocus(_:)) {
+            menuItem.title = app.isFocusMode ? "Exit Focus Mode" : "Focus Mode"
+            return app.sessionStore.state == .signedIn && (app.isFocusMode || app.audio.hasTrack)
+        }
+        return true
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard menu === statusItem.menu else { return }
         menu.removeAllItems()
@@ -482,6 +525,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         menu.addItem(item("Previous", #selector(previousTrack(_:)), target: self))
         menu.addItem(item(app.isCurrentTrackLiked() ? "Unlike" : "Like", #selector(toggleLike(_:)), target: self))
         menu.addItem(.separator())
+        menu.addItem(item(app.isFocusMode ? "Exit Focus Mode" : "Focus Mode", #selector(toggleFocus(_:)), target: self))
         menu.addItem(item(miniPanel.isVisible ? "Hide Mini Player" : "Mini Player", #selector(toggleMini(_:)), target: self))
         menu.addItem(item("Show Main Window", #selector(showMain(_:)), target: self))
         menu.addItem(.separator())
