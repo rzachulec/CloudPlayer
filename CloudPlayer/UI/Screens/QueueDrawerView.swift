@@ -72,6 +72,16 @@ struct QueueDrawerView: View {
                 }
                 .toggleStyle(.switch)
                 .controlSize(.mini)
+
+                Spacer()
+
+                IconButton(
+                    symbol: audio.queue.repeatMode == .one ? "repeat.1" : "repeat",
+                    size: 12,
+                    active: audio.queue.repeatMode != .none,
+                    help: "Repeat: \(audio.queue.repeatMode.rawValue)"
+                ) { audio.cycleRepeat() }
+                    .opacity(audio.queue.repeatMode != .none ? 1 : 0.5)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)

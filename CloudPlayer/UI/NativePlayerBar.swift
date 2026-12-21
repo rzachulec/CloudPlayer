@@ -64,7 +64,6 @@ struct NativePlayerBar: View {
             IconButton(
                 symbol: "shuffle",
                 size: 11,
-                active: audio.queue.shuffle,
                 help: "Shuffle"
             ) { audio.toggleShuffle() }
                 .opacity(audio.queue.shuffle ? 1 : 0.5)
@@ -85,13 +84,13 @@ struct NativePlayerBar: View {
 
             IconButton(symbol: "forward.fill", size: 14, help: "Next") { audio.next() }
 
+            let liked = audio.currentTrack.map { app.library.isLiked($0.id) } ?? false
             IconButton(
-                symbol: audio.queue.repeatMode == .one ? "repeat.1" : "repeat",
+                symbol: liked ? "heart.fill" : "heart",
                 size: 11,
-                active: audio.queue.repeatMode != .none,
-                help: "Repeat: \(audio.queue.repeatMode.rawValue)"
-            ) { audio.cycleRepeat() }
-                .opacity(audio.queue.repeatMode != .none ? 1 : 0.5)
+                help: liked ? "Unlike" : "Like"
+            ) { app.toggleLikeCurrentTrack() }
+                .opacity(liked ? 1 : 0.5)
         }
         .disabled(!audio.hasTrack)
         .fixedSize()
@@ -119,16 +118,7 @@ struct NativePlayerBar: View {
     }
 
     private func trailing(audio: AudioEngine, track: SCTrack?) -> some View {
-        let liked = track.map { app.library.isLiked($0.id) } ?? false
-        return HStack(spacing: 12) {
-            IconButton(
-                symbol: liked ? "heart.fill" : "heart",
-                size: 13,
-                active: liked,
-                help: liked ? "Unlike" : "Like"
-            ) { app.toggleLikeCurrentTrack() }
-                .disabled(!audio.hasTrack)
-
+        HStack(spacing: 12) {
             IconButton(
                 symbol: "list.bullet",
                 size: 13,
@@ -141,7 +131,7 @@ struct NativePlayerBar: View {
                 symbol: "arrow.up.left.and.arrow.down.right",
                 size: 13,
                 active: app.isFocusMode,
-                help: "Focus Mode"
+                help: "Focus Mode (⇧⌘F)"
             ) {
                 if app.isFocusMode {
                     app.exitFocusMode()
@@ -219,6 +209,8 @@ struct NowPlayingInfo: View {
     var onOpenUser: (SCUser) -> Void
     /// Focus Mode: swap title/artist for previous / play-pause / next (on pointer movement).
     var showsTransport = false
+    var isLiked = false
+    var onToggleLike: (() -> Void)?
 
     /// Pointer is over (or dragging) the scrubber: title/artist blur away to show the times.
     @State private var scrubEngaged = false
@@ -295,7 +287,6 @@ struct NowPlayingInfo: View {
             IconButton(
                 symbol: "shuffle",
                 size: 10,
-                active: audio.queue.shuffle,
                 help: "Shuffle"
             ) { audio.toggleShuffle() }
                 .opacity(audio.queue.shuffle ? 0.6 : 0.3)
@@ -315,12 +306,12 @@ struct NowPlayingInfo: View {
             IconButton(symbol: "forward.fill", size: 12, help: "Next") { audio.next() }
 
             IconButton(
-                symbol: audio.queue.repeatMode == .one ? "repeat.1" : "repeat",
+                symbol: isLiked ? "heart.fill" : "heart",
                 size: 10,
-                active: audio.queue.repeatMode != .none,
-                help: "Repeat: \(audio.queue.repeatMode.rawValue)"
-            ) { audio.cycleRepeat() }
-                .opacity(audio.queue.repeatMode != .none ? 0.6 : 0.3)
+                help: isLiked ? "Unlike" : "Like"
+            ) { onToggleLike?() }
+                .opacity(isLiked ? 0.85 : 0.3)
+                .disabled(onToggleLike == nil)
         }
         .frame(maxWidth: .infinity)
         .disabled(!audio.hasTrack)
