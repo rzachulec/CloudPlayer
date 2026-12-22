@@ -373,4 +373,67 @@ final class PlaybackTests: XCTestCase {
             1
         )
     }
+
+    func testStreamResolverDetectsExpiredLinkErrors() {
+        XCTAssertTrue(StreamResolver.isLikelyExpiredLinkError(SoundCloudAPIError.httpStatus(401, nil)))
+        XCTAssertTrue(StreamResolver.isLikelyExpiredLinkError(SoundCloudAPIError.httpStatus(403, nil)))
+        XCTAssertTrue(StreamResolver.isLikelyExpiredLinkError(SoundCloudAPIError.httpStatus(404, nil)))
+        XCTAssertTrue(StreamResolver.isLikelyExpiredLinkError(SoundCloudAPIError.httpStatus(410, nil)))
+        XCTAssertTrue(StreamResolver.isLikelyExpiredLinkError(StreamResolverError.noPlayableTranscoding))
+
+        XCTAssertFalse(StreamResolver.isLikelyExpiredLinkError(SoundCloudAPIError.httpStatus(500, nil)))
+        XCTAssertFalse(StreamResolver.isLikelyExpiredLinkError(SoundCloudAPIError.httpStatus(429, nil)))
+        XCTAssertFalse(StreamResolver.isLikelyExpiredLinkError(StreamResolverError.trackBlocked))
+    }
+
+    func testStreamResolverURLExpiryParsing() throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+        let expiredURL = try XCTUnwrap(URL(string: "https://cf-hls-media.sndcdn.com/playlist.m3u8?Expires=1699999990&Signature=abc"))
+        XCTAssertEqual(StreamResolver.urlExpiryDate(for: expiredURL), Date(timeIntervalSince1970: 1_699_999_990))
+        XCTAssertTrue(StreamResolver.isURLExpired(expiredURL, now: now))
+
+        let soonURL = try XCTUnwrap(URL(string: "https://cf-hls-media.sndcdn.com/playlist.m3u8?exp=1700000020"))
+        XCTAssertTrue(StreamResolver.isURLExpired(soonURL, now: now, leeway: 30))
+        XCTAssertFalse(StreamResolver.isURLExpired(soonURL, now: now, leeway: 10))
+
+        let freshURL = try XCTUnwrap(URL(string: "https://cf-hls-media.sndcdn.com/playlist.m3u8?Expires=1700003600"))
+        XCTAssertFalse(StreamResolver.isURLExpired(freshURL, now: now))
+
+        let noExpiryURL = try XCTUnwrap(URL(string: "https://cf-hls-media.sndcdn.com/playlist.m3u8?Policy=xyz"))
+        XCTAssertNil(StreamResolver.urlExpiryDate(for: noExpiryURL))
+        XCTAssertFalse(StreamResolver.isURLExpired(noExpiryURL, now: now))
+
+        let localURL = URL(fileURLWithPath: "/tmp/track.mp3")
+        XCTAssertFalse(StreamResolver.isURLExpired(localURL, now: now))
+    }
+
+    @MainActor
+    func testShouldRefreshPausedRemoteItem() throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let localURL = URL(fileURLWithPath: "/tmp/track.mp3")
+        let remoteNoExpiry = try XCTUnwrap(URL(string: "https://cf-hls-media.sndcdn.com/playlist.m3u8"))
+        let remoteExpired = try XCTUnwrap(URL(string: "https://cf-hls-media.sndcdn.com/playlist.m3u8?Expires=1699999900"))
+
+        XCTAssertFalse(AudioEngine.shouldRefreshPausedRemoteItem(
+            url: localURL,
+            loadedAt: now.addingTimeInterval(-86_400),
+            now: now
+        ))
+        XCTAssertTrue(AudioEngine.shouldRefreshPausedRemoteItem(
+            url: remoteExpired,
+            loadedAt: now.addingTimeInterval(-5),
+            now: now
+        ))
+        XCTAssertTrue(AudioEngine.shouldRefreshPausedRemoteItem(
+            url: remoteNoExpiry,
+            loadedAt: now.addingTimeInterval(-AudioEngine.maxPausedRemoteItemAge),
+            now: now
+        ))
+        XCTAssertFalse(AudioEngine.shouldRefreshPausedRemoteItem(
+            url: remoteNoExpiry,
+            loadedAt: now.addingTimeInterval(-60),
+            now: now
+        ))
+    }
 }
