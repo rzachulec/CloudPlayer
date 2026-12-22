@@ -92,8 +92,13 @@ final class AudioEngine {
     static let nextTrackPrefetchBufferDuration: TimeInterval = 8.0
     /// Maximum age for a pre-buffered next track (kept well under SoundCloud CDN URL expiry).
     static let preloadedItemMaxAge: TimeInterval = 180
+    /// Maximum age before a paused remote `AVPlayerItem` (with no embedded expiry query param)
+    /// is proactively re-resolved when resuming playback.
+    static let maxPausedRemoteItemAge: TimeInterval = 10 * 60
     private var preloadedTrackID: Int?
     private var preloadedItem: (trackID: Int, item: AVPlayerItem, loadedAt: Date)?
+    private var currentItemLoadedAt: Date?
+    private var streamRecoveryAttemptedTrackID: Int?
     @ObservationIgnored private var latestPosition: Double = 0
     @ObservationIgnored private var lastBufferHealthCheck: ContinuousClock.Instant?
     private var isResolvingStream = false
@@ -316,9 +321,22 @@ final class AudioEngine {
         activateAudioSessionAsync()
 #endif
         if player.currentItem == nil, !isBuffering {
-            // Restored session: the stream is resolved only now (stream URLs expire).
-            startTrack(track, at: position, recordHistory: false)
+            // Restored session: refresh track metadata and resolve a fresh stream URL on play.
+            startTrack(track, at: position, recordHistory: false, preferFreshMetadata: true)
             return
+        }
+        if let item = player.currentItem {
+            if item.status == .failed {
+                // Failed item (e.g. expired CDN link): re-resolve from fresh track metadata.
+                startTrack(track, at: max(position, 0), recordHistory: false, preferFreshMetadata: true)
+                return
+            }
+            if let assetURL = (item.asset as? AVURLAsset)?.url,
+               Self.shouldRefreshPausedRemoteItem(url: assetURL, loadedAt: currentItemLoadedAt) {
+                logger.info("Refreshing potentially expired stream URL for track \(track.id) before resuming")
+                startTrack(track, at: max(position, 0), recordHistory: false, preferFreshMetadata: true)
+                return
+            }
         }
         isPlaying = true
         player.play()
@@ -482,6 +500,8 @@ final class AudioEngine {
         player.pause()
         player.replaceCurrentItem(with: nil)
         isResolvingStream = false
+        currentItemLoadedAt = nil
+        streamRecoveryAttemptedTrackID = nil
         errorMessage = nil
         isBuffering = false
         isPlaying = false
@@ -500,6 +520,8 @@ final class AudioEngine {
         detailsTask?.cancel()
         clearItemObservers()
         isResolvingStream = false
+        currentItemLoadedAt = nil
+        streamRecoveryAttemptedTrackID = nil
         isPlaying = false
         isBuffering = false
         updateAudioPriority()
@@ -548,6 +570,24 @@ final class AudioEngine {
             return false
         }
         return true
+    }
+
+    /// Returns true if a paused remote `AVPlayerItem` should be proactively re-resolved before
+    /// calling `player.play()` because its SoundCloud CDN link has likely expired.
+    static func shouldRefreshPausedRemoteItem(
+        url: URL,
+        loadedAt: Date?,
+        now: Date = Date(),
+        maxAge: TimeInterval = maxPausedRemoteItemAge
+    ) -> Bool {
+        guard !url.isFileURL else { return false }
+        if StreamResolver.isURLExpired(url, now: now) {
+            return true
+        }
+        if let loadedAt, now.timeIntervalSince(loadedAt) >= maxAge {
+            return true
+        }
+        return false
     }
 
     private func cancelPreloadedAudio() {
@@ -611,12 +651,23 @@ final class AudioEngine {
     ) {
         let trackID = track.id
         item.preferredForwardBufferDuration = Self.preferredForwardBufferDuration
+        currentItemLoadedAt = Date()
 
         clearItemObservers()
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
             MainActor.assumeIsolated {
                 guard let self, observed === self.player.currentItem else { return }
                 if observed.status == .failed {
+                    let assetURL = (observed.asset as? AVURLAsset)?.url
+                    let isRemote = assetURL.map { !$0.isFileURL } ?? false
+                    if isRemote, self.streamRecoveryAttemptedTrackID != trackID {
+                        self.streamRecoveryAttemptedTrackID = trackID
+                        let resumeAt = max(self.latestPosition, 0)
+                        let reason = observed.error?.localizedDescription ?? "unknown error"
+                        self.logger.notice("AVPlayerItem failed for track \(trackID) (\(reason, privacy: .public)); attempting stream recovery at \(resumeAt, format: .fixed(precision: 1))s")
+                        self.recoverExpiredStream(for: track, at: resumeAt)
+                        return
+                    }
                     let msg = observed.error?.localizedDescription ?? "Playback failed."
                     self.logger.error("AVPlayerItem failed for track \(trackID): \(msg, privacy: .public)")
                     self.errorMessage = msg
@@ -669,7 +720,12 @@ final class AudioEngine {
     /// Returns a local file URL when a track is available offline (bypasses stream resolution).
     var localAudioURLProvider: (@MainActor (Int) -> URL?)?
 
-    private func startTrack(_ track: SCTrack, at startPosition: Double = 0, recordHistory: Bool = true) {
+    private func startTrack(
+        _ track: SCTrack,
+        at startPosition: Double = 0,
+        recordHistory: Bool = true,
+        preferFreshMetadata: Bool = false
+    ) {
         loadTask?.cancel()
         preloadTask?.cancel()
         preloadTask = nil
@@ -677,15 +733,18 @@ final class AudioEngine {
         errorMessage = nil
         preloadedTrackID = nil
         lastBufferHealthCheck = nil
+        streamRecoveryAttemptedTrackID = nil
 
         // Capture any fresh pre-buffered standby item for this track BEFORE `updateAudioPriority()`
         // clears standby prefetching.
         let matchingPreloaded: AVPlayerItem?
-        if let preloaded = preloadedItem,
+        if !preferFreshMetadata,
+           let preloaded = preloadedItem,
            preloaded.trackID == track.id,
            preloaded.item === standbyPlayer.currentItem,
            preloaded.item.status != .failed,
-           Date().timeIntervalSince(preloaded.loadedAt) < Self.preloadedItemMaxAge {
+           Date().timeIntervalSince(preloaded.loadedAt) < Self.preloadedItemMaxAge,
+           !((preloaded.item.asset as? AVURLAsset).map { StreamResolver.isURLExpired($0.url) } ?? false) {
             matchingPreloaded = preloaded.item
             preloadedItem = nil
         } else {
@@ -737,17 +796,100 @@ final class AudioEngine {
         loadTask = Task(priority: .userInitiated) { [weak self] in
             guard let self else { return }
             do {
-                let url = try await self.resolver.resolveStreamURL(for: track, priority: .high)
+                let (resolvedTrack, url) = try await self.resolveTrackStream(
+                    for: track,
+                    preferFreshMetadata: preferFreshMetadata
+                )
                 guard !Task.isCancelled, self.currentTrack?.id == trackID else { return }
 
+                self.currentTrack = resolvedTrack
+                if resolvedTrack.durationSeconds > 0 {
+                    self.duration = resolvedTrack.durationSeconds
+                }
                 self.isResolvingStream = false
                 let item = AVPlayerItem(asset: AVURLAsset(url: url))
-                self.installItem(item, for: track, startPosition: startPosition)
+                self.installItem(item, for: resolvedTrack, startPosition: startPosition)
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled, self.currentTrack?.id == trackID else { return }
                 self.logger.error("Stream resolve failed for track \(trackID): \(error.localizedDescription, privacy: .public)")
+                self.isResolvingStream = false
+                self.pendingStartPosition = nil
+                self.errorMessage = error.localizedDescription
+                self.isBuffering = false
+                self.isPlaying = false
+                self.updateAudioPriority()
+                self.syncNowPlaying()
+            }
+        }
+    }
+
+    /// Resolves a playable stream URL for `track`. When `preferFreshMetadata` is true (e.g. a
+    /// restored session or resuming after a long pause), fetches updated track metadata first so
+    /// stale `track_authorization` tokens and transcoding URLs are replaced before streaming.
+    /// Otherwise, automatically refreshes track metadata once if resolution hits an expiry error.
+    private func resolveTrackStream(
+        for track: SCTrack,
+        preferFreshMetadata: Bool
+    ) async throws -> (SCTrack, URL) {
+        if preferFreshMetadata {
+            await resolver.invalidate(trackID: track.id)
+            if let fresh = try? await api.fetchTracks(ids: [track.id], priority: .high).first {
+                let url = try await resolver.resolveStreamURL(for: fresh, forceRefresh: true, priority: .high)
+                return (fresh, url)
+            }
+            let url = try await resolver.resolveStreamURL(for: track, forceRefresh: true, priority: .high)
+            return (track, url)
+        }
+
+        do {
+            let url = try await resolver.resolveStreamURL(for: track, priority: .high)
+            return (track, url)
+        } catch let error where StreamResolver.isLikelyExpiredLinkError(error) {
+            logger.notice("Stream resolve hit likely expired link for track \(track.id); refreshing track metadata")
+            await resolver.invalidate(trackID: track.id)
+            guard let fresh = try? await api.fetchTracks(ids: [track.id], priority: .high).first else {
+                throw error
+            }
+            let url = try await resolver.resolveStreamURL(for: fresh, forceRefresh: true, priority: .high)
+            return (fresh, url)
+        }
+    }
+
+    /// Recovers from a failed `AVPlayerItem` (e.g. CDN URL expired mid-pause or after sleep) by
+    /// fetching fresh track metadata, resolving a new stream URL, and resuming at `resumePosition`.
+    private func recoverExpiredStream(for track: SCTrack, at resumePosition: Double) {
+        let trackID = track.id
+        loadTask?.cancel()
+        errorMessage = nil
+        isResolvingStream = true
+        isPlaying = true
+        isBuffering = true
+        pendingStartPosition = resumePosition
+        updateAudioPriority()
+
+        loadTask = Task(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            do {
+                let (freshTrack, url) = try await self.resolveTrackStream(
+                    for: track,
+                    preferFreshMetadata: true
+                )
+                guard !Task.isCancelled, self.currentTrack?.id == trackID else { return }
+
+                self.currentTrack = freshTrack
+                if freshTrack.durationSeconds > 0 {
+                    self.duration = freshTrack.durationSeconds
+                }
+                self.isResolvingStream = false
+                let item = AVPlayerItem(asset: AVURLAsset(url: url))
+                self.installItem(item, for: freshTrack, startPosition: resumePosition)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, self.currentTrack?.id == trackID else { return }
+                self.logger.error("Stream recovery failed for track \(trackID): \(error.localizedDescription, privacy: .public)")
                 self.isResolvingStream = false
                 self.pendingStartPosition = nil
                 self.errorMessage = error.localizedDescription

@@ -77,6 +77,45 @@ actor StreamResolver {
         return lower.contains("mpeg") || lower.contains("mp4") || lower.contains("aac")
     }
 
+    /// Returns true when an error likely indicates an expired `track_authorization` token
+    /// or stale transcoding URL that can be recovered by refreshing track metadata.
+    static func isLikelyExpiredLinkError(_ error: Error) -> Bool {
+        if case let SoundCloudAPIError.httpStatus(code, _) = error {
+            return code == 401 || code == 403 || code == 404 || code == 410
+        }
+        if case StreamResolverError.noPlayableTranscoding = error {
+            return true
+        }
+        return false
+    }
+
+    /// Extracts an embedded expiration timestamp from a signed CDN URL (e.g. `Expires` or `exp`).
+    static func urlExpiryDate(for url: URL) -> Date? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let items = components.queryItems else {
+            return nil
+        }
+        for item in items {
+            let name = item.name.lowercased()
+            if name == "expires" || name == "exp",
+               let raw = item.value,
+               let timestamp = TimeInterval(raw),
+               timestamp > 0 {
+                return Date(timeIntervalSince1970: timestamp)
+            }
+        }
+        return nil
+    }
+
+    /// Returns true if a remote URL's embedded expiration timestamp (if any) has passed or is
+    /// within `leeway` seconds of expiring. Local file URLs never expire.
+    static func isURLExpired(_ url: URL, now: Date = Date(), leeway: TimeInterval = 30) -> Bool {
+        guard !url.isFileURL, let expiry = urlExpiryDate(for: url) else {
+            return false
+        }
+        return now.addingTimeInterval(leeway) >= expiry
+    }
+
     func resolveStreamURL(
         for track: SCTrack,
         forceRefresh: Bool = false,
@@ -86,7 +125,10 @@ actor StreamResolver {
             throw StreamResolverError.trackBlocked
         }
 
-        if !forceRefresh, let cached = cache[track.id], cached.expiresAt > Date() {
+        if !forceRefresh,
+           let cached = cache[track.id],
+           cached.expiresAt > Date(),
+           !Self.isURLExpired(cached.url) {
             return cached.url
         }
 
